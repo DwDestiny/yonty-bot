@@ -21,7 +21,8 @@ _hook_failclosed.install()
 
 # 命令拆不开（引号没配对）时退回按整段文字扫
 RAW = [r"\bgit\b.*\bpush\b.*(--tags|--follow-tags|--mirror|--all|\brefs/tags/|[\s:+\"'](v\d|\d+\.\d+)|\b(stable|release|prod|production)\b)",r"\bgh\s+release\b", r"\bgh\s+api\b.*\b(releases|git/refs|git/tags)\b",
-       r"\b(npm|pnpm|yarn|bun|cargo|poetry|flit|hatch)\b.*\bpublish\b", r"\btwine\s+upload\b", r"\bgem\s+push\b"]
+       r"\b(npm|pnpm|yarn|bun|cargo|poetry|flit|hatch)\b.*\bpublish\b", r"\btwine\s+upload\b", r"\bgem\s+push\b",
+       r"\bgh\s+pr\s+merge\b", r"\btasks\.py\s+merge\b"]
 VERSION = re.compile(r"^v\d+(\.\d+)*[\w.-]*$|^\d+\.\d+(\.\d+)*[\w.-]*$")
 RELEASE = re.compile(r"^(stable|release|production|prod)$|^release/")
 GIT_ARG = {"-C", "-c", "--git-dir", "--work-tree", "--namespace", "--exec-path", "--super-prefix", "--config-env", "--attr-source"}
@@ -29,6 +30,12 @@ PREFIX = {"env", "sudo", "doas", "command", "builtin", "nohup", "exec", "time", 
 SHELLS = {"sh", "bash", "zsh", "dash", "ksh"}
 TEXT_ONLY = {"echo", "printf", "grep", "rg", "egrep", "fgrep"}
 INTERP = re.compile(r"^(?:python[\d.]*|node|perl|ruby|php|deno|bun|lua|osascript)$")
+# 本实例的 tasks.py（钩子在实例的 hooks/ 下，tasks.py 在它上一层）。只有确实指向它的调用才算本实例的合并命令；
+# 项目目录里同名的 tasks.py 是用户自己的脚本，不拦
+_INST_TASKS = os.path.realpath(os.path.join(os.path.dirname(os.path.dirname(os.path.realpath(__file__))), "tasks.py"))
+# 本实例 tasks.py 里参数是消息正文的通道：正文里提到 tasks.py merge、gh pr merge 是在说话，不是在跑命令，不拆
+TASKS_TEXT_OPS = {"reply", "send", "progress", "ask", "handback", "handover", "board", "instruct", "docs", "help",
+                  "inbox", "history", "need", "tree", "chatlog", "quiet", "grant"}
 
 
 def _load_wfpath():
@@ -141,8 +148,16 @@ def git_push(c):
     return False
 
 
+MERGE_API = re.compile(r"(?:^|/)pulls/\d+/merge(?:$|[/?#])")
+
+
+def _merge_api(xs):
+    """gh api 的合并写法：REST 的 pulls/N/merge，或 GraphQL 的 mergePullRequest 变更（参数里有 graphql，且任一参数含 mergePullRequest）。"""
+    return any(MERGE_API.search(x) for x in xs) or (any("graphql" in x for x in xs) and any("mergePullRequest" in x for x in xs))
+
+
 def gh_write(c):
-    """gh release 改动类子命令；gh api 对 releases、git/refs、git/tags 发非 GET 的请求（带 -f/-F/--input 默认是 POST）。"""
+    """gh release 改动类子命令；gh pr merge；gh api 对 releases、git/refs、git/tags、合并端点（pulls/N/merge、GraphQL mergePullRequest）发非 GET 的请求（带 -f/-F/--input 默认是 POST）。"""
     a, k = [], 1
     while k < len(c):   # -R、--repo 写在哪儿都行，先去掉再认子命令
         if c[k] in ("-R", "--repo"): k += 2; continue
@@ -151,6 +166,7 @@ def gh_write(c):
     c = [c[0], *a]
     if len(c) > 4 and c[1:3] == ["alias", "set"]: return gh_write(["gh", *" ".join(c[4:]).split()])
     if len(c) > 2 and c[1] == "release" and c[2] in ("create", "edit", "delete", "upload", "delete-asset"): return True
+    if len(c) > 2 and c[1] == "pr" and c[2] == "merge": return True
     if len(c) < 2 or c[1] != "api": return False
     method, fields = None, False
     for k, x in enumerate(c[2:], 2):
@@ -159,7 +175,44 @@ def gh_write(c):
         elif re.match(r"^-X.", x): method = x[2:]
         elif x in ("-f", "-F", "--field", "--raw-field", "--input") or re.match(r"^-[fF].|^--(raw-)?field=|^--input=", x): fields = True
     method = (method or ("POST" if fields else "GET")).upper()
-    return method != "GET" and any(re.search(r"\b(releases|git/refs|git/tags)\b", x) for x in c[2:])
+    return method != "GET" and (any(re.search(r"\b(releases|git/refs|git/tags)\b", x) for x in c[2:]) or _merge_api(c[2:]))
+
+
+def _tasks_args(c, cwd=None, inst_tasks=None):
+    """c 是 python/python3 <script> … 或 <script> …，而 script 落到的就是本实例的 tasks.py（按 realpath 比，跟着 cd 走）：返回 script 之后的参数。
+    别的目录里的 tasks.py、认不出路径的，返回 None。"""
+    if not c: return None
+    a = c[1:] if os.path.basename(c[0]) in ("python", "python3") else c
+    if not a or os.path.basename(a[0]) != "tasks.py": return None
+    p = os.path.realpath(os.path.join(cwd or os.getcwd(), os.path.expanduser(a[0])))
+    return a[1:] if p == os.path.realpath(inst_tasks or _INST_TASKS) else None
+
+
+def channel_call(c, cwd=None, inst_tasks=None):
+    """本实例 tasks.py 的消息通道调用（reply、send、progress…）：是就返回子命令名，不是返回空。"""
+    a = _tasks_args(c, cwd, inst_tasks)
+    return a[0] if a and a[0] in TASKS_TEXT_OPS else ""
+
+
+def _channel_in(c, cwd=None):
+    """c 从哪个词开始是本实例 tasks.py 的消息通道调用（前面套着 timeout 10 之类的也算）。"""
+    return any(channel_call(c[k:], cwd) for k, x in enumerate(c) if os.path.basename(x) in ("python", "python3", "tasks.py"))
+
+
+def tasks_merge(c, cwd=None, inst_tasks=None):
+    """python3 <本实例 tasks.py> merge … 或 <本实例 tasks.py> merge …：合并命令也先停。别的目录里同名的 tasks.py 不算。"""
+    a = _tasks_args(c, cwd, inst_tasks)
+    return bool(a) and a[0] == "merge"
+
+
+def _cwds(cs, cwd):
+    """按顺序过一遍，记下每条命令跑到时 shell 所在的目录（只认 cd 目录；别的都不改）。"""
+    out, cur = [], cwd or os.getcwd()
+    for c in cs:
+        out.append(cur)
+        if os.path.basename(c[0]) == "cd" and len(c) == 2 and not c[1].startswith("-"):
+            cur = os.path.join(cur, os.path.expanduser(c[1]))
+    return out
 
 
 def publish(c):
@@ -193,7 +246,8 @@ def scripted(c):
     return any(INTERP.match(os.path.basename(x)) and any(re.match(r"^-\w*[cer]\w*$|^--(?:eval|print)$|^-$", y) for y in c[k + 1:]) for k, x in enumerate(c))
 
 
-def is_irreversible(cmd, extra=()):
+def is_irreversible(cmd, extra=(), cwd=None):
+    """cwd：命令在哪个目录里跑（Claude Code 给的 tool_input.cwd）；relative 的 tasks.py 跟着 cd 和它解析。不给就按当前目录。"""
     cs = commands(cmd)
     if cs is None:
         hit = any(re.search(p, cmd) for p in RAW)
@@ -205,19 +259,22 @@ def is_irreversible(cmd, extra=()):
                for c in cs):
             for c in list(cs):
                 if os.path.basename(c[0]) in TEXT_ONLY: cs += commands(" ".join(c[1:]).replace("\\n", "\n"), 1) or []
-        # 有解释器跑代码：整条命令去掉括号引号逗号，按文字扫
+        # 有解释器跑代码：整条命令去掉括号引号逗号，按文字扫（本实例 tasks.py 的消息通道参数是正文，不算跑代码）
         flat = re.sub(r"[\"'\[\](),]+", " ", cmd)
-        if any(scripted(c) for c in cs) and any(re.search(p, flat) for p in RAW): return True
+        cw = _cwds(cs, cwd)
+        if any(scripted(c) and not _channel_in(c, w) for c, w in zip(cs, cw)) and any(re.search(p, flat) for p in RAW): return True
         if any(from_stdin(c) for c in cs): return True
         # 命令前面可能还套着别的（timeout 60 git push、then git push、ssh 主机 npm publish）：从每个词开始都看一遍；只是打印、搜索的不算
         # 参数里带空格的（ssh 主机 '…'、timeout 5 bash -c '…'）当命令再拆一层；git、gh 自己的参数是说明文字，不拆
-        for c in list(cs):
-            if os.path.basename(c[0]) in TEXT_ONLY | {"git", "gh"}: continue
+        # 本实例 tasks.py 的消息通道（reply、send…）参数是正文，也不拆：正文里提到 tasks.py merge、gh pr merge 不是在跑命令
+        for c, w in zip(list(cs), cw):
+            if os.path.basename(c[0]) in TEXT_ONLY | {"git", "gh"} or _channel_in(c, w): continue
             for a in c[1:]:
                 if re.search(r"\s", a): cs += commands(a, 1) or []
-        subs = [c[k:] for c in cs for k in range(1 if os.path.basename(c[0]) in TEXT_ONLY else len(c))]
-        hit = any((os.path.basename(c[0]) == "git" and git_push(c)) or (os.path.basename(c[0]) == "gh" and gh_write(c)) or publish(c)
-                  for c in subs)
+        cw = _cwds(cs, cwd)
+        subs = [(c[k:], w) for c, w in zip(cs, cw) for k in range(1 if os.path.basename(c[0]) in TEXT_ONLY else len(c))]
+        hit = any(not channel_call(c, w) and ((os.path.basename(c[0]) == "git" and git_push(c)) or (os.path.basename(c[0]) == "gh" and gh_write(c))
+                                               or tasks_merge(c, w) or publish(c)) for c, w in subs)
     for p in extra:
         hit = hit or bool(re.search(p, cmd))
     return hit
@@ -243,7 +300,7 @@ if __name__ == "__main__":
     if bad_rx:
         sys.stderr.write(wfpath.regex_problem_line(bad_rx[0], wfpath.cfg_lang(cfg_bad_cfg)) + "\n")
         sys.exit(2)
-    if not is_irreversible(cmd, pats):
+    if not is_irreversible(cmd, pats, cwd=data.get("cwd") or os.getcwd()):
         sys.exit(0)
     root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     sys.path.insert(0, root)

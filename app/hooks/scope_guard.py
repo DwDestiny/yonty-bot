@@ -28,7 +28,8 @@ Pos:    实例钩子，claude-settings.json 的 PreToolUse（matcher "*"）引�
         认不出或真读照拦。自己会话目录的 subagents/、tool-results/ 只读放行，
         写入和原地改写照拦。超长命令（4 万字以上）只走第一层粗规则；带读边界时超长或解析失败按失败关闭，不因拆不清放行读边界。
         对话轮（FCB_CHAT=1）的结构化写仓护栏：五家 harness 的默认范围和带范围成员都只许写工作树 _tmp/，其余 exit 2（不提示 grant --read）。
-        服务通道 reply 进 CTRL_OPS；act 进 SERVICE_OPS，但禁 heredoc 与 --file/--spec/--register（ACT_BAD_FLAGS），仍走完全部边界检查才带 SERVICE_MARK 放行。
+        服务通道 reply 进 CTRL_OPS；act、merge 进 SERVICE_OPS：两者都禁 heredoc，act 另禁 --file/--spec/--register（ACT_BAD_FLAGS），
+        仍走完全部边界检查才带 SERVICE_MARK 放行。
 """
 
 import importlib.util, os, sys   # i18n 包装助手用
@@ -336,9 +337,9 @@ if is_internal(cap):
 CTRL_OPS = ("handback", "progress", "ask", "handover", "send", "inbox", "history", "help", "reply")
 # 纯服务通道的其余子命令（T01b）：带范围又给了 Bash 的 agy/Devin 成员或定时任务跑这些只在箱外读本实例服务数据，
 # 通过全部能力/凭据/边界检查后带 SERVICE_MARK 放行、不送进 --tmpfs 的 bwrap。明确排除 upgrade、run、mr、attach、trigger、do、diag、res。
-# act 也在这里，但只放纯参数的单行调用：不许 heredoc、不许 --file/--spec/--register 这些文件参数（ACT_BAD_FLAGS），拼接和重定向照旧不放。
+# act、merge 也在这里，但只放纯参数的单行调用：不许 heredoc；act 另不许 --file/--spec/--register（ACT_BAD_FLAGS），拼接和重定向照旧不放。
 SERVICE_OPS = ("member", "grant", "secret", "fetch", "need", "tree", "chatlog", "docs", "board", "line",
-               "project", "dispatch", "instruct", "plan", "task", "skillhub", "agents", "schedule", "watch", "act")
+               "project", "dispatch", "instruct", "plan", "task", "skillhub", "agents", "schedule", "watch", "act", "merge")
 SERVICE_FILE_FLAGS = ("--from-file", "--body-file", "--secret-file")   # 箱外不认：绝不读任意本地文件
 ACT_BAD_FLAGS = ("--file", "--spec", "--register")   # act 另禁：箱外不读任意本地文件/规格，也不注册
 # 不加引号的词：第一个字符不能是 #，后面可以带（任务编号写成 短名#N；bash 里词中间的 # 不是注释，词首的才是，所以词首的照旧不认）
@@ -353,12 +354,12 @@ def _unq(w): return w[1:-1] if len(w) >= 2 and w[0] == w[-1] and w[0] in "'\"" e
 def _one(line, cwd, head=HEAD):
     """一行是不是一条本实例 tasks.py 的通道命令（head 是通道名单那一份逐行全匹配正则）。
     是就返回 (heredoc 结束标记或 "", 是不是 <<-, 这行之后 shell 所在的目录, 参数原文, 匹配到的子命令)，不是返回 None。
-    act 严禁 heredoc（term 非空直接不认）。"""
+    act、merge 严禁 heredoc（term 非空直接不认）。"""
     m = head.fullmatch(line)
     if not m: return None
     op = m.group(3)
     term = m.group(7) or ""
-    if op == "act" and term: return None
+    if op in ("act", "merge") and term: return None
     here = os.path.dirname(os.path.dirname(_real(__file__)))   # 钩子在实例的 hooks/ 下，tasks.py 在它上一层
     base = os.path.join(cwd, os.path.expanduser(_unq(m.group(1)))) if m.group(1) else cwd   # cd 之后的行在新目录里跑
     p = os.path.expanduser(_unq(m.group(2)))
@@ -390,7 +391,7 @@ def control_cmd(cmd, cwd):
 def service_cmd(cmd, cwd):
     """整条 Bash 只由本实例 tasks.py 的纯服务通道子命令组成（可选 cd <WORD> &&、可选带引号结束标记的 heredoc，逐行全匹配）：
     严禁 ; && || | 重定向、命令替换、$VAR、通配符；参数里带 --from-file/--body-file/--secret-file 的一律不认，箱外命令绝不读任意本地文件。
-    act 另禁 heredoc 与 --file/--spec/--register（ACT_BAD_FLAGS）。"""
+    act、merge 都禁 heredoc；act 另禁 --file/--spec/--register（ACT_BAD_FLAGS）。"""
     return _only_lines(cmd, cwd, SERVICE_HEAD, SERVICE_FILE_FLAGS)
 
 # 非 Claude 的四家：角色禁用的能力盖住这次调用，排在放行服务通道命令之前（#199）。角色禁用 shell 时五家一律连通道命令也拦：

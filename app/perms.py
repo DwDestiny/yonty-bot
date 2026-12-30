@@ -200,14 +200,32 @@ def act_scope_ok(tk, exec_, to, key):
         return False
 
 
+def merge_scope_ok(tk, exec_, subject, to, key):
+    """合并审批的“总是允许”只认 merge_pr.rule_auto_ok：不是 mergepr 的执行器、缺模块、缺函数、抛错或返回非真值都不放行，不写权限状态；
+    缺函数或抛错时把原因写进决策日志，不静默吞掉失败。"""
+    if not isinstance(exec_, dict) or exec_.get("type") != "mergepr": return False   # 先认执行器，再问 rule_auto_ok：别的执行器不能借合并规则自动放行
+    fn = getattr(getattr(tk, "merge_pr", None), "rule_auto_ok", None)
+    ok, err = callable(fn), None
+    if ok:
+        try:
+            ok = bool(fn(tk, exec_, subject, to, key))
+        except Exception as e:
+            ok, err = False, e
+    if not callable(fn) or err is not None:
+        why = error_reason(tk, err, where="merge_scope") if err is not None else tk.tr("perms.err.other")
+        tk.decide(tk.plabel("decision", "perm_rule_skipped", "zh"), subject=subject, category="不可逆", key=str(key)[:200], why=why)
+    return ok
+
+
 def ask(tk, kind, title, lines, exec_, subject="", key="", can_always=True, to=None, ttl_s=None, agent=None, by="", channel=None, _in_lock=False):
     """记一条请求。主体有盖得住的“总是允许”就返回 ("auto", 规则)，由调用方当场照批了办；不然落单等 bridge 发给主人，返回 ("pending", pN)。
     exec_：{"type": 执行器类型, "ref": 原来的编号}；to：超时挂起、补批叫醒的对象 {"task": 编号} 或 {"sender"}（主控的会话）。
     `_in_lock` 只给已按全仓库固定顺序（先 schedule 锁、再 perms 锁）拿着两把锁的调用方。"""
     if kind not in KINDS: kind = "改配置" if kind == "授权" else "对外"   # 认不出的一律当危险的问主人
     can_always = bool(can_always and subject)
+    is_mergepr = (exec_ or {}).get("type") == "mergepr"
     fp = spec_fp(exec_)
-    if can_always:
+    if can_always and not is_mergepr:
         r = rule_for(tk, subject, kind, key, agent)
         # 项目的规则按范围认：这个组织路径下换哪个仓库都盖得住，不比内容指纹；别的主体照旧要同一份内容
         if r and (is_project(subject) or (r.get("fp") or "") == fp) and act_scope_ok(tk, exec_, to, key):
@@ -357,16 +375,116 @@ def _claim(tk, pid, now):
         return dict(x), ""
 
 
+def _finish_in(tk, d, pid, **kv):
+    """_finish 的锁内部分：更新一条请求并返回 (副本, 是否有改动)。"""
+    x = next(y for y in d["reqs"] + d.get("superseded", []) if y["id"] == pid)
+    rule = kv.pop("rule", None)
+    if x.get("status") == SUPERSEDED and kv.get("status") != SUPERSEDED: return dict(x), False   # 办到一半被新内容取代的，审计状态不再改回去
+    x.update(kv)
+    if rule: d["rules"].setdefault(x["subject"], []).append(rule)
+    return dict(x), True
+
+
 def _finish(tk, pid, **kv):
     with _lock(tk):
         d = load(tk)
-        x = next(y for y in d["reqs"] + d.get("superseded", []) if y["id"] == pid)
-        rule = kv.pop("rule", None)
-        if x.get("status") == SUPERSEDED and kv.get("status") != SUPERSEDED: return dict(x)   # 办到一半被新内容取代的，审计状态不再改回去
-        x.update(kv)
-        if rule: d["rules"].setdefault(x["subject"], []).append(rule)
+        y, changed = _finish_in(tk, d, pid, **kv)
+        if changed: save(tk, d)
+        return y
+
+
+def finish_auto_exec(tk, pid, status, result=""):
+    """自动放行已经落到 executing 的合并请求：由实际执行方写终态，只许 executing -> 终态。"""
+    if status not in ("allowed", "failed", "superseded", "uncertain"):
+        return None
+    with _lock(tk):
+        d = load(tk)
+        x = next((y for y in d["reqs"] + d.get("superseded", []) if y["id"] == pid), None)
+        if x is None: return None
+        if x.get("status") != "executing": return dict(x)
+        now = time.time()
+        kv = {"status": status, "result": str(result)[:500], "at": now}
+        if status == SUPERSEDED: kv["superseded_at"] = now
+        y, _changed = _finish_in(tk, d, pid, **kv)
         save(tk, d)
-        return dict(x)
+    if status == "allowed":
+        tk.decide(T('权限请求定了'), id=pid, choice=y.get("choice") or "always", by=y.get("decided_by") or "")
+    elif status == "failed":
+        tk.decide(T('权限请求办失败'), id=pid, why=str(result)[:200])
+    elif status == SUPERSEDED:
+        tk.decide(tk.plabel("decision", "perm_request_withdrawn", "zh"), id=pid, by=y.get("decided_by") or "", why=str(result)[:200])
+    else:
+        tk.decide(tk.plabel("decision", "perm_outcome_uncertain", "zh"), id=pid, why=str(result)[:200])
+    return y
+
+
+def ask_mergepr(tk, kind, title, lines, exec_, subject="", key="", can_always=True, to=None, ttl_s=None, by="", channel=None):
+    """合并请求的唯一审批入口：自动放行只走 merge_scope_ok；同 fp 的 pending 复用，其余同 ref/subject 的旧单作废后另开。
+    自动放行（executing）同样作废同 ref/subject 的旧单：主人手里不会再留一张点了就重复合入的待批卡。"""
+    if kind not in KINDS: kind = "不可逆"
+    key = key if isinstance(key, str) else str(key or "")
+    to_rec = to or {}
+    ttl = int(ttl_s or float(tk.T.get("approval_hours", 24)) * 3600)
+    can_always = bool(can_always and subject and not is_project(subject) and key.startswith("merge:"))
+    fp = spec_fp(exec_)
+    auto = None; outcome = None; sup = []
+    with _lock(tk):
+        d = load(tk)
+        ref = str((exec_ or {}).get("ref"))
+        matches = [x for x in d["reqs"] if x.get("status") in ("pending", "expired")
+                   and (x.get("exec") or {}).get("type") == "mergepr" and x.get("subject") == subject
+                   and str((x.get("exec") or {}).get("ref")) == ref]
+        if can_always:
+            r = rule_for(tk, subject, kind, key)
+            if r and merge_scope_ok(tk, exec_, subject, to, key):
+                d["seq"] += 1; pid = f"p{d['seq']}"; now = time.time()
+                d["reqs"].append({"id": pid, "n": d["seq"], "kind": kind, "title": title[:300],
+                                  "lines": [str(v)[:2000] for v in lines][:30], "exec": exec_, "subject": subject, "key": key,
+                                  "agent": None, "can_always": can_always, "to": to_rec, "by": by, "fp": fp, "status": "executing",
+                                  "ts": now, "ttl": ttl, "notified": True, "choice": "always",
+                                  "decided_by": "rule:" + str(r.get("pid") or ""), "auto_rule": r.get("pid") or "",
+                                  "execution_pid": os.getpid(), "executing_at": now,
+                                  **({"channel": channel} if channel else {})})
+                for x in matches:
+                    sup.append(dict(x)); _supersede_in(tk, d, x, pid)
+                save(tk, d)
+                auto = (pid, r)
+        if auto is None:
+            same = next((x for x in matches if x.get("status") == "pending" and fp_of(x) == fp), None)
+            if same:
+                same["title"] = title[:300]; same["lines"] = [str(v)[:2000] for v in lines][:30]
+                same["to"] = dict(to or {}); same["fp"] = fp
+                for x in matches:
+                    if x is not same:
+                        sup.append(dict(x)); _supersede_in(tk, d, x, same["id"])
+                save(tk, d)
+                outcome = ("reuse", same["id"], sup)
+            else:
+                d["seq"] += 1; pid = f"p{d['seq']}"
+                for x in matches:
+                    sup.append(dict(x)); _supersede_in(tk, d, x, pid)
+                d["reqs"].append({"id": pid, "n": d["seq"], "kind": kind, "title": title[:300],
+                                  "lines": [str(v)[:2000] for v in lines][:30], "exec": exec_, "subject": subject, "key": key,
+                                  "agent": None, "can_always": can_always, "to": to_rec, "by": by, "fp": fp,
+                                  "status": "pending", "ts": time.time(), "ttl": ttl, "notified": False,
+                                  **({"channel": channel} if channel else {})})
+                save(tk, d)
+                outcome = ("pending", pid, sup)
+    if auto is not None:
+        pid, r = auto
+        tk.decide(T('权限自动允许'), subject=subject, category=kind, key=key[:200], rule=r.get("pid"), title=title[:200])
+        for x in sup:
+            tk.decide(tk.plabel("decision", "perm_request_withdrawn", "zh"), id=x["id"], why=superseded_text(tk))
+        return "auto", {"rule": r, "pid": pid}, sup
+    if outcome[0] == "reuse":
+        for x in sup:
+            tk.decide(tk.plabel("decision", "perm_request_withdrawn", "zh"), id=x["id"], why=superseded_text(tk))
+        tk.decide(tk.plabel("decision", "perm_request_updated", "zh"), id=outcome[1], category=kind, subject=subject, by=by, title=title[:200])
+        return "reuse", outcome[1], sup
+    for x in sup:
+        tk.decide(tk.plabel("decision", "perm_request_withdrawn", "zh"), id=x["id"], why=superseded_text(tk))
+    tk.decide(T('权限请求'), id=outcome[1], category=kind, subject=subject, by=by, title=title[:200])
+    return "pending", outcome[1], sup
 
 
 def recover_interrupted(tk, now=None):
