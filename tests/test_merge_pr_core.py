@@ -359,6 +359,7 @@ class RequestFromTask(Base):
         self.perms.mode = "auto"
         r = self.run_req()
         self.assertEqual((r["status"], r["pid"]), ("merged", "p1"))
+        self.assertEqual([c[0] for c in self.platform.calls], ["mr_info", "merge_mr"])   # 复用前置快照：只查 1 次 mr_info
         self.assertEqual(self.perms.finished, [("p1", "allowed", I18N.tr("zh", "merge.ok.merged", method="merge", url=self.url))])   # 没写 --method：真按 merge 合的，回执也说 merge
         self.assertEqual(self.perms.reqs["p1"]["status"], "allowed")
         self.assertEqual(self.tk.sent, [])
@@ -417,6 +418,7 @@ class MergeFromCtrl(Base):
         used = {}
         r = MP.merge_from_ctrl(self.tk, {"pr": self.url}, used=used)
         self.assertEqual((r["status"], used), ("merged", {"fakehub:" + HOST + "/org/shop#20": True}))
+        self.assertEqual([c[0] for c in self.platform.calls], ["mr_info", "merge_mr"])   # 决策日志与合并校验共用同一份快照
         self.assertEqual([k for k, _ in self.tk.decisions], ["merge_pr_ctrl_start", "merge_pr_ctrl"])
         self.assertEqual(MP.merge_from_ctrl(self.tk, {"pr": self.url}, used=used)["err"], I18N.tr("zh", "merge.err.already_merged_turn", url=self.url))
         self.assertEqual(len([c for c in self.platform.calls if c[0] == "merge_mr"]), 1)
@@ -478,7 +480,7 @@ class Runner(Base):
         r = MP.merge_from_ctrl(self.tk, {"pr": self.url})
         self.assertEqual(r["status"], "merged", r)
         self.assertEqual(self.tk.decisions[-1][1]["method"], "merge")
-        self.assertEqual([c[0][0] for c in self.updates.calls], [self.exe] * 3)   # 快照、合并前复核、合并：三次平台调用都经退回的执行器，没把 None 交给平台
+        self.assertEqual([c[0][0] for c in self.updates.calls], [self.exe] * 2)   # 快照、合并：两次平台调用都经退回的执行器，没把 None 交给平台
 
     def test_no_tool_when_program_not_found_or_nothing_registered(self):
         self.exe = ""
@@ -508,13 +510,13 @@ class Runner(Base):
         for text in (zh, en):   # 中英文超时文案都触发只读自查；已合入按成功收口
             self.platform.calls.clear(); self.platform.states = {}; self.platform.last = ""
             seq = []
-            self.updates.run = lambda cmd, _seq=seq, _t=text, **kw: (_seq.append(1) or ((self.platform.states.update({"20": "merged"}) or (1, _t)) if len(_seq) == 3 else (0, "ok")))
+            self.updates.run = lambda cmd, _seq=seq, _t=text, **kw: (_seq.append(1) or ((self.platform.states.update({"20": "merged"}) or (1, _t)) if len(_seq) == 2 else (0, "ok")))
             r = MP.merge_from_ctrl(self.tk, {"pr": self.url})
             self.assertEqual(r.get("status"), "merged", (text, r))
-            self.assertEqual([c[0] for c in self.platform.calls], ["mr_info", "mr_info", "merge_mr", "mr_info"])   # 第三次超时后又查了一次快照
+            self.assertEqual([c[0] for c in self.platform.calls], ["mr_info", "merge_mr", "mr_info"])   # 合并写调用超时后又查了一次快照
         self.platform.calls.clear(); self.platform.states = {}; self.platform.last = ""; self.platform.info_why_after = "offline"   # 自查查不到
         seq = []
-        self.updates.run = lambda cmd, _seq=seq, **kw: (_seq.append(1) or ((1, en) if len(_seq) == 3 else (0, "ok")))
+        self.updates.run = lambda cmd, _seq=seq, **kw: (_seq.append(1) or ((1, en) if len(_seq) == 2 else (0, "ok")))
         r = MP.merge_from_ctrl(self.tk, {"pr": self.url})
         self.assertEqual((r.get("status"), r.get("err")), ("uncertain", I18N.tr("zh", "merge.err.uncertain", url=self.url)))
         self.assertEqual(self.tk.decisions[-1][1]["status"], "uncertain")
@@ -532,6 +534,7 @@ class ExecuteApproved(Base):
         self.t["status"] = "done"
         reply, note = MP.execute_approved(self.tk, self.x(), True, "主人允许一次")
         self.assertEqual((reply, note), (I18N.tr("zh", "merge.ok.merged", method="merge", url=self.url), I18N.tr("zh", "merge.inbox.merged", pid="p9", url=self.url)))
+        self.assertEqual([c[0] for c in self.platform.calls], ["mr_info", "merge_mr"])   # 批准执行仍实时先查快照再合并
 
     def test_old_empty_spec_method_merges_as_merge_and_bad_reply_is_unknown(self):
         reply, _ = MP.execute_approved(self.tk, self.x(method=""), True, "主人允许一次")   # 6.13 老单存的是空串（那时交给平台默认）

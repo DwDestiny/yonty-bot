@@ -300,11 +300,11 @@ def rule_auto_ok(tk, exec_, subject, to, key) -> bool:
     return False
 
 
-def _perform_merge(tk, platform, link, spec, run, token):
+def _perform_merge(tk, platform, link, spec, run, token, prefetched=None):
     """真合并：阶段一只读核对（开着、头和目标分支跟申请时一样），未发写命令，任何失败直接返回原因码；阶段二调 merge_mr，只有它超时才只读自查一次。返回 {"status", "msg", "url", "method"}：status 是 merged、平台原因码（timeout 是超时后自查仍开着）或 uncertain（自查也失败）。"""
     url, method = spec.get("url") or getattr(link, "url", "") or "", _method(tk, spec.get("method"))   # 老单存的是空串：照 merge
     try:
-        info, url = _info(tk, platform, link, run, token); state = str(getattr(info, "state", "") or "")
+        info, url = prefetched if prefetched is not None else _info(tk, platform, link, run, token); state = str(getattr(info, "state", "") or "")
         if state != "open": raise MrFailed("not_open", state=state, msg=tk.tr("merge.err.not_open", url=url, state=state))
         head, target = str(getattr(info, "head_sha", "") or ""), str(getattr(info, "target", "") or "")
         if spec.get("head_sha") and head != spec["head_sha"]: raise MrFailed("head_changed", msg=tk.tr("merge.err.head_changed", url=url))
@@ -378,7 +378,7 @@ def request_from_task(tk, m, t, req, rid="", run=None, send_perm=None, supersede
         except Exception as e: _warn("supersede_notify", e)
     if st == "auto":
         pid = payload.get("pid") if isinstance(payload, dict) else payload
-        r = _perform_merge(tk, platform, link, spec, run, token)
+        r = _perform_merge(tk, platform, link, spec, run, token, prefetched=(info, url))
         final = "allowed" if r["status"] == "merged" else "superseded" if r["status"] in SUPERSEDED else "uncertain" if r["status"] == "uncertain" else "failed"
         P.finish_auto_exec(tk, pid, final, r["msg"])
         if r["status"] == "merged": return {"ok": tk.tr("merge.ok.auto_merged", method=r["method"], url=r["url"], pid=pid), "status": "merged", "pid": pid, "url": r["url"]}
@@ -406,7 +406,7 @@ def merge_from_ctrl(tk, req, used=None, run=None) -> dict:
         spec = {"url": url, "target": getattr(info, "target", ""), "head_sha": str(getattr(info, "head_sha", "") or ""),
                 "method": _method(tk, req.get("method")), "delete_branch": _flag(tk, req.get("delete_branch"), "delete-branch")}
         tk.decide("merge_pr_ctrl_start", url=url, head_sha=spec["head_sha"], target=spec["target"], method=spec["method"], pid=os.getpid())
-        r = _perform_merge(tk, platform, link, spec, run, token)
+        r = _perform_merge(tk, platform, link, spec, run, token, prefetched=(info, url))
     except MrFailed as e:
         return {"err": e.msg}
     except ValueError as e:
