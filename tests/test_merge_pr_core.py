@@ -312,6 +312,10 @@ class ParsePr(Base):
             with self.assertRaises(ValueError, msg=bad): MP.parse_pr_arg(self.tk, bad, project_repos=MP._project_repos_map(self.tk, "shop"))
         self.assertEqual(MP.parse_pr_arg(self.tk, f"https://{HOST}:443/org/shop/pull/20", project_repos=MP._project_repos_map(self.tk, "shop"))[1].number, "20")
 
+    def test_non_numeric_port_is_bad_pr_not_raw_value_error(self):
+        with self.assertRaises(MP.MrFailed) as cm: MP.parse_pr_arg(self.tk, f"https://{HOST}:x/org/shop/pull/20")
+        self.assertEqual(cm.exception.msg, I18N.tr("zh", "merge.err.bad_pr"))
+
     def test_explicit_default_port_443_is_stripped_before_platform_parse(self):
         platform, link = MP.parse_pr_arg(self.tk, f"https://{HOST}:443/org/shop/pull/20")
         self.assertEqual((link.number, link.url), ("20", self.url))   # 假平台的正则跟真平台一样不认端口：去掉 :443 才解析得出，地址也不带端口

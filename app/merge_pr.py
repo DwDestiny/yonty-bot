@@ -181,10 +181,10 @@ def _pick_main(tk, repo, repos):
 def _validate_pr_url(tk, raw):
     """合并请求链接 → (平台对象, MRLink)：只收 https、不带用户名密码、不写非默认端口的地址；显式写了默认端口 :443 的先去掉再交各平台的 parse_mr_url（它们的正则不认端口）。"""
     if "://" not in (text := str(raw or "").strip()): raise _bad(tk)
-    try: u = urllib.parse.urlsplit(text)
+    try: u = urllib.parse.urlsplit(text); port = u.port
     except ValueError: raise _bad(tk)   # 地址写坏了（端口不是数字、方括号不配对）
-    if u.scheme != "https" or u.username is not None or u.password is not None or u.port not in (None, 443) or not u.hostname: raise _bad(tk)
-    if u.port == 443: text = urllib.parse.urlunsplit((u.scheme, u.netloc.rsplit(":", 1)[0], u.path, u.query, u.fragment))
+    if u.scheme != "https" or u.username is not None or u.password is not None or port not in (None, 443) or not u.hostname: raise _bad(tk)
+    if port == 443: text = urllib.parse.urlunsplit((u.scheme, u.netloc.rsplit(":", 1)[0], u.path, u.query, u.fragment))
     for p in _platforms(tk):
         fn = getattr(p, "parse_mr_url", None)
         if link := (fn(text) if callable(fn) else None): return p, link
