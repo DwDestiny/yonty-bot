@@ -301,22 +301,22 @@ def rule_auto_ok(tk, exec_, subject, to, key) -> bool:
 
 
 def _perform_merge(tk, platform, link, spec, run, token):
-    """真合并：先取实时快照核对（开着、头和目标分支跟申请时一样），再调平台的 merge_mr；超时后只读自查一次。返回 {"status", "msg", "url", "method"}：
-    status 是 merged、平台原因码（timeout 是超时后自查仍开着）或 uncertain（自查也失败）。"""
+    """真合并：阶段一只读核对（开着、头和目标分支跟申请时一样），未发写命令，任何失败直接返回原因码；阶段二调 merge_mr，只有它超时才只读自查一次。返回 {"status", "msg", "url", "method"}：status 是 merged、平台原因码（timeout 是超时后自查仍开着）或 uncertain（自查也失败）。"""
     url, method = spec.get("url") or getattr(link, "url", "") or "", _method(tk, spec.get("method"))   # 老单存的是空串：照 merge
-    after = None
     try:
         info, url = _info(tk, platform, link, run, token); state = str(getattr(info, "state", "") or "")
         if state != "open": raise MrFailed("not_open", state=state, msg=tk.tr("merge.err.not_open", url=url, state=state))
         head, target = str(getattr(info, "head_sha", "") or ""), str(getattr(info, "target", "") or "")
         if spec.get("head_sha") and head != spec["head_sha"]: raise MrFailed("head_changed", msg=tk.tr("merge.err.head_changed", url=url))
         if spec.get("target") and target != spec["target"]: raise MrFailed("target_changed", msg=tk.tr("merge.err.target_changed", url=url))
+    except MrFailed as e: return {"status": e.why, "msg": e.msg, "url": url, "method": method}
+    try:
         _call(tk, url, platform.merge_mr, link, head_sha=head, target=target, method=method, delete_branch=bool(spec.get("delete_branch")),
               run=_runner(tk, run), cfg=tk.CFG, token=token)
     except MrFailed as e:
         if e.why != "timeout": return {"status": e.why, "msg": e.msg, "url": url, "method": method}
         try: st = _call(tk, url, platform.mr_info, link, run=_runner(tk, run), cfg=tk.CFG, token=token); after = str(getattr(st, "state", "")) if getattr(st, "state", "") else ""   # 只读自查
-        except MrFailed as e: _warn("merge_selfcheck", e)
+        except MrFailed as e: _warn("merge_selfcheck", e); after = None
         if after is None: return {"status": "uncertain", "msg": tk.tr("merge.err.uncertain", url=url), "url": url, "method": method}
         if after == "open": return {"status": "timeout", "msg": e.msg, "url": url, "method": method}
         if after != "merged": return {"status": "not_open", "msg": tk.tr("merge.err.not_open", url=url, state=after), "url": url, "method": method}
@@ -420,7 +420,7 @@ def merge_from_ctrl(tk, req, used=None, run=None) -> dict:
 def execute_approved(tk, x, yes, why, run=None) -> tuple:
     """主人定了以后 perms.decide 调的执行器（bridge_perms._ex_mergepr 转到这里）：返回 (给主人的回执, 进任务收件箱的说明)。没批：按拒绝或超时说原因。
     批了：任务已经 done 也照办；实时重核成员还能合并、仓库仍属它的项目、平台仍能合并，再按申请时的头提交和目标分支合并。头或目标变了 → superseded；关了、没了、平台不行 → failed 终态；
-    草稿、冲突、闸门、凭据、断网、超时后仍开着 → 抛 ValueError(perm_public=True) 退回 pending；超时后自查也查不了 → uncertain。"""
+    草稿、冲突、闸门、凭据、断网、超时后仍开着 → 抛 ValueError(perm_public=True) 退回 pending；合并调用超时后自查也查不了 → uncertain。"""
     spec = dict(((x or {}).get("exec") or {}).get("spec") or {})
     pid, url = (x or {}).get("id") or "", spec.get("url") or ""
     if not yes:   # why 是 perms 交来的人话原因（主人拒绝、超时自动拒绝）

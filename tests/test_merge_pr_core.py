@@ -66,7 +66,7 @@ class FakePlatform:
         self.calls, self.states, self.head, self.target, self.last = [], {}, "a" * 40, "main", ""   # states: 每个合并请求各自的状态，缺省 open
         self.info_why, self.info_why_after, self.merge_why, self.state_after_timeout = "", "", "", None
         self.enabled_flag, self.probe_run = True, False   # probe_run: 照真平台那样经注入的执行器起程序（run 是 None 就起不了）
-        self.run_calls = []
+        self.run_calls, self.info_why_seq = [], []   # info_why_seq: 依次消耗的 mr_info 异常原因码
 
     def enabled(self, cfg): return self.enabled_flag
 
@@ -91,6 +91,7 @@ class FakePlatform:
 
     def mr_info(self, link, run=None, cfg=None, token=""):
         self.calls.append(("mr_info", link.number, token))
+        if self.info_why_seq: raise MrMergeError(self.info_why_seq.pop(0), "plat info")
         if self.info_why: raise MrMergeError(self.info_why, "plat info")
         after_merge, self.last = self.last == "merge", "info"   # 上一次调用是 merge_mr：这是合并后的自查
         if after_merge and self.info_why_after: raise MrMergeError(self.info_why_after, "plat recheck")
@@ -217,24 +218,19 @@ class Eligibility(Base):
         self.tk.members.sibs = [{"thing": "feat-x", "line": {"project": "shop", "member": "Worker", "open": True}}]
         self.assertTrue(MP.member_has_open_line(self.tk, self.worker))
         self.assertTrue(MP.member_can_merge(self.tk, self.worker))
-
     def test_closed_line_archive_is_false_even_with_line_field(self):
         self.tk.members.sibs = [{"thing": "feat-x", "line": {"project": "shop", "member": "Worker", "open": False}}]
         self.assertFalse(MP.member_has_open_line(self.tk, self.worker))
-
     def test_4x_member_without_archive_counts_as_open(self):
         self.assertTrue(MP.member_has_open_line(self.tk, self.worker))   # 没有 line_get 档案
-
     def test_no_line_field_and_not_lead_is_false(self):
         self.assertFalse(MP.member_has_open_line(self.tk, {"name": "Noline", "project": "shop"}))
         self.assertFalse(MP.member_can_merge(self.tk, {"name": "Noline", "project": "shop"}))
-
     def test_lead_temp_legacy_and_retired(self):
         self.assertTrue(MP.member_can_merge(self.tk, self.lead))
         for patch in ({"temp": True}, {"legacy_schedule": True}, {"status": "retired"}):
             self.assertFalse(MP.member_can_merge(self.tk, dict(self.lead, **patch)), patch)
         self.assertFalse(MP.member_can_merge(self.tk, None))
-
     def test_task_chain_owner_p2p_and_rejections(self):
         self.assertTrue(MP.task_chain_ok(self.tk, self.t))
         self.assertTrue(MP.task_chain_ok(self.tk, dict(self.t, initiator=OWNER_GROUP)))   # 群聊这条链本身合格，拦在 rule_auto_ok 和入口
@@ -254,14 +250,11 @@ class RuleAuto(Base):
                      "member": "Worker", "project": "shop", "who": "Worker"}
         self.exec_ = {"type": "mergepr", "spec": self.spec, "ref": "fakehub:org/shop#20"}
         self.key = "merge:fakehub:" + HOST + "/org/shop"
-
     def ok(self, **kw):
         return MP.rule_auto_ok(self.tk, kw.get("exec_", self.exec_), kw.get("subject", "Worker"), kw.get("to", {"task": 7}), kw.get("key", self.key))
-
     def test_passes_and_never_touches_platform(self):
         self.assertTrue(self.ok())
         self.assertEqual(self.platform.calls, [])   # 纯只读：mr_info / merge_mr 一次都不调
-
     def test_group_chain_unread_inbox_and_shape_block_auto(self):
         self.assertFalse(self.ok(exec_={"type": "merge", "spec": self.spec}, to={"task": 7}))
         self.assertFalse(self.ok(exec_={"type": "mergepr", "spec": "x"}))
@@ -275,7 +268,6 @@ class RuleAuto(Base):
         self.t["status"] = "done"
         self.assertFalse(self.ok())
         self.t["status"] = "running"
-
     def test_repo_key_member_and_platform_block_auto(self):
         self.assertFalse(self.ok(key="merge:fakehub:" + HOST + "/org/other"))
         self.assertFalse(self.ok(exec_=dict(self.exec_, spec=dict(self.spec, path="org/other"))))
@@ -301,27 +293,22 @@ class ParsePr(Base):
         platform, link = MP.parse_pr_arg(self.tk, " 007 ", repo=self.shop)
         self.assertEqual(link.number, "7")
         self.assertEqual(link.url, "")   # 地址由 mr_info 补全
-
     def test_rejects_hash_negative_space_letters_and_garbage(self):
         for bad in ("#20", "-3", "2 0", "20a", "", "abc", "1" * 11, "ftp://x/1", "org/shop#20"):
             with self.assertRaises(ValueError, msg=bad): MP.parse_pr_arg(self.tk, bad, repo=self.shop)
-
     def test_rejects_credentials_non_https_and_non_default_port(self):
         for bad in (f"https://user:pw@{HOST}/org/shop/pull/20", f"https://{HOST}:8443/org/shop/pull/20", f"http://{HOST}/org/shop/pull/20",
                     f"https://{HOST}:x/org/shop/pull/20", f"https://{HOST}/org/other/pull/20"):
             with self.assertRaises(ValueError, msg=bad): MP.parse_pr_arg(self.tk, bad, project_repos=MP._project_repos_map(self.tk, "shop"))
         self.assertEqual(MP.parse_pr_arg(self.tk, f"https://{HOST}:443/org/shop/pull/20", project_repos=MP._project_repos_map(self.tk, "shop"))[1].number, "20")
-
     def test_non_numeric_port_is_bad_pr_not_raw_value_error(self):
         with self.assertRaises(MP.MrFailed) as cm: MP.parse_pr_arg(self.tk, f"https://{HOST}:x/org/shop/pull/20")
         self.assertEqual(cm.exception.msg, I18N.tr("zh", "merge.err.bad_pr"))
-
     def test_explicit_default_port_443_is_stripped_before_platform_parse(self):
         platform, link = MP.parse_pr_arg(self.tk, f"https://{HOST}:443/org/shop/pull/20")
         self.assertEqual((link.number, link.url), ("20", self.url))   # 假平台的正则跟真平台一样不认端口：去掉 :443 才解析得出，地址也不带端口
         for bad in (f"https://{HOST}:8443/org/shop/pull/20", f"https://{HOST}:80/org/shop/pull/20"):
             with self.assertRaises(ValueError, msg=bad): MP.parse_pr_arg(self.tk, bad)
-
     def test_ctrl_number_without_repo_is_rejected_and_outside_repo(self):
         with self.assertRaisesRegex(ValueError, "--repo"): MP.parse_pr_arg(self.tk, "20")
         with self.assertRaisesRegex(ValueError, "shop"): MP._resolve_pr(self.tk, "20", repo=self.tmp.name, project_repos=MP._project_repos_map(self.tk, "shop"), project="shop")
@@ -334,7 +321,6 @@ class RequestFromTask(Base):
     def run_req(self, m=None, **kw):
         self.platform.last = ""   # 每次申请从干净的一轮开始
         return MP.request_from_task(self.tk, m or self.lead, self.t, self.req(kw.pop("pr", self.url), **kw), send_perm=self.tk.send_perm, supersede_notify=self.tk.supersede_notify)
-
     def test_pending_sends_card_and_notifies_superseded(self):
         self.perms.mode = ["p3"]
         r = self.run_req(why="发布", method="squash", delete_branch="true")
@@ -350,7 +336,6 @@ class RequestFromTask(Base):
         self.assertIn("理由：发布", a["lines"])
         self.assertEqual([c[0] for c in self.platform.calls], ["mr_info"])   # 等主人批：只查了快照，没合并
         self.assertEqual(a["exec"]["spec"]["method"], "squash")
-
     def test_reuse_and_unsent_and_blocked(self):
         self.perms.mode = "reuse"
         self.assertEqual(self.run_req()["status"], "pending")
@@ -370,7 +355,6 @@ class RequestFromTask(Base):
         self.platform.states["20"] = "merged"
         self.assertIn("merged", MP.request_from_task(self.tk, self.lead, self.t, {"pr": self.url}, send_perm=self.tk.send_perm)["err"])
         self.assertFalse(any(c[0] == "merge_mr" for c in self.platform.calls))
-
     def test_auto_merges_and_finishes_auto_exec(self):
         self.perms.mode = "auto"
         r = self.run_req()
@@ -378,7 +362,6 @@ class RequestFromTask(Base):
         self.assertEqual(self.perms.finished, [("p1", "allowed", I18N.tr("zh", "merge.ok.merged", method="merge", url=self.url))])   # 没写 --method：真按 merge 合的，回执也说 merge
         self.assertEqual(self.perms.reqs["p1"]["status"], "allowed")
         self.assertEqual(self.tk.sent, [])
-
     def test_auto_notifies_superseded_old_cards(self):
         self.perms.mode, self.perms.auto_sup = "auto", ["p3"]
         r = self.run_req()
@@ -390,7 +373,6 @@ class RequestFromTask(Base):
         self.tk.notified.clear()
         self.platform.states["20"] = "open"
         self.assertEqual(MP.request_from_task(self.tk, self.lead, self.t, self.req(self.url))["status"], "merged")   # 没给通知函数也照合
-
     def test_omitted_method_is_merge_and_bad_method_rejected(self):
         r = self.run_req()
         self.assertEqual(r["status"], "pending")
@@ -401,7 +383,6 @@ class RequestFromTask(Base):
         for bad in ("garbage", "merg", "force"):
             self.assertIn(f"--method {bad}", self.run_req(method=bad)["err"])
         self.assertEqual(len(self.perms.asked), 2)   # 写错 --method 的没走到审批
-
     def test_auto_head_changed_superseded_and_timeout_selfcheck(self):
         self.perms.mode = "auto"
         self.platform.merge_why = "head_changed"
@@ -439,7 +420,6 @@ class MergeFromCtrl(Base):
         self.assertEqual([k for k, _ in self.tk.decisions], ["merge_pr_ctrl_start", "merge_pr_ctrl"])
         self.assertEqual(MP.merge_from_ctrl(self.tk, {"pr": self.url}, used=used)["err"], I18N.tr("zh", "merge.err.already_merged_turn", url=self.url))
         self.assertEqual(len([c for c in self.platform.calls if c[0] == "merge_mr"]), 1)
-
     def test_two_prs_in_one_turn_and_rejections(self):
         used = {}
         self.assertEqual(MP.merge_from_ctrl(self.tk, {"pr": "20", "repo": self.shop}, used=used)["status"], "merged")
@@ -448,7 +428,6 @@ class MergeFromCtrl(Base):
         self.assertIn("--repo", MP.merge_from_ctrl(self.tk, {"pr": "22"})["err"])
         self.platform.enabled_flag = False
         self.assertIn("fakehub", MP.merge_from_ctrl(self.tk, {"pr": f"https://{HOST}/org/shop/pull/23"})["err"])
-
     def test_omitted_method_is_merge_in_platform_call_and_logs(self):
         self.assertEqual(MP.merge_from_ctrl(self.tk, {"pr": self.url})["status"], "merged")
         self.assertEqual([c[4] for c in self.platform.calls if c[0] == "merge_mr"], ["merge"])
@@ -596,6 +575,15 @@ class ExecuteApproved(Base):
         self.platform.last, self.platform.info_why_after, self.platform.state_after_timeout = "", "offline", None   # 自查也查不了
         reply, _ = MP.execute_approved(self.tk, self.x(), True, "主人允许一次")
         self.assertEqual(reply, {"uncertain": True, "msg": I18N.tr("zh", "merge.err.uncertain", url=self.url)})
+
+    def test_precheck_timeout_never_selfchecks_or_marks_uncertain(self):
+        for seq in (["timeout"], ["timeout", "timeout"]):   # 若误走自查：前者会看到 merged 误报已合并，后者会返回 uncertain
+            self.platform.calls.clear(); self.platform.info_why_seq = list(seq); self.platform.states["20"] = "merged"; self.platform.last = ""
+            with self.assertRaises(ValueError) as cm: MP.execute_approved(self.tk, self.x(), True, "主人允许一次")
+            self.assertTrue(cm.exception.perm_public)
+            self.assertEqual(cm.exception.args[0], I18N.tr("zh", "merge.err.network", detail="plat info"))
+            self.assertEqual([c[0] for c in self.platform.calls], ["mr_info"])   # 合并前只读快照超时：不二次自查、不调 merge_mr
+            self.assertEqual(self.platform.last, "")
 
 
 if __name__ == "__main__":
