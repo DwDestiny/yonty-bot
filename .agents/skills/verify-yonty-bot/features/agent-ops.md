@@ -9,6 +9,7 @@
 - 说明、历史和树：`tasks.py docs` 按主题读产品说明；`tasks.py history` 查自己名下的任务历史；`tasks.py need` 读原件包；`tasks.py tree` 看需求树
 - 方案和派活：`tasks.py plan` 登记或更新方案；`tasks.py drop-plan` 撤方案；`tasks.py dispatch` 派后台任务；`tasks.py batch` 一次交一批命令；`tasks.py board` 更新项目看板；`tasks.py instruct` 给运行中的任务补指令
 - 转交和投递：`tasks.py handoff` 把主人这条消息原样交给成员；`tasks.py send` 把一条消息投给聊天、主人或任务收件箱
+- 受控合并：`tasks.py merge` 是受控箱外 PR 合并通道：成员在任务里申请（服务核资格、任务链、仓库和平台后发主人审批卡，主人 `/allow pN` 批准后由服务代为合并，结果进任务收件箱），主人在私聊里由主控当场直调（同一轮同 PR 幂等，写决策日志）；群聊、同事、非主人口径与定时/遗留任务一律硬拒
 - 一轮的收尾：`tasks.py ask` 提问后等答；`tasks.py handback` 交回这一轮结局；`tasks.py progress` 在重大节点报进展；`tasks.py quiet` 明确这一轮不回话；`tasks.py reply` 显式提交本轮对人回复正文（6.12.0 起覆盖主控与全部成员任务：`chat=True`/`chat=False`，直属主人直达、下级送上级收件箱，只写结论、建议与待拍板项；模型最后回复与 `handback` 只留内部审计）
 - 跨会话连续：`tasks.py handover` 写下一段会话要看的交接（英文实例的交接栏名与用法、解析表同一套写法）；`tasks.py persona` 写主人定的常驻提示词
 - 停工、复工和清理：`tasks.py stop --task 短名#N` 停一个任务；`tasks.py resume --task 短名#N` 复工一个任务；`tasks.py cleanup` 清理已合并任务的工作树和分支

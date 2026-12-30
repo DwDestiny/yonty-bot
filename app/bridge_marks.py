@@ -17,7 +17,7 @@ import hashlib, json, os, re, socket, struct, sys, time, types, uuid, weakref
 br: object   # bridge.py 加载本模块前放进来
 grants, sch, tasks, team = br.grants, br.sch, br.tasks, br.team   # bridge 里一次绑好、不再换的模块
 
-__all__ = ["_box_file", "box_open", "box_olds", "box_sweep", "box_expect", "_use_slot", "owner_chain_write", "owner_private_aud", "box_take", "box_peek", "box_state", "box_mark_yielded", "box_take_turn", "box_quiet", "box_reply", "box_of", "box_put", "rec_check", "rec_layer", "note_need_missing", "owner_must_see", "box_now", "rec_refs", "rec_shape", "box_rec", "with_blocks", "directives", "directive1", "sched_block", "drop_marks", "reply_marks", "ident_of", "peer_pid", "grant_now", "grant_decide", "send_now", "fetch_now", "task_cmd", "member_ev", "member_instruct", "member_task_ctl", "ident_serve", "ident_connects", "ident_start", "ident_reply"]
+__all__ = ["_box_file", "box_open", "box_olds", "box_sweep", "box_expect", "_use_slot", "owner_chain_write", "owner_private_aud", "box_take", "box_peek", "box_state", "box_mark_yielded", "box_take_turn", "box_quiet", "box_reply", "box_of", "box_put", "rec_check", "rec_layer", "note_need_missing", "owner_must_see", "box_now", "rec_refs", "rec_shape", "box_rec", "with_blocks", "directives", "directive1", "sched_block", "drop_marks", "reply_marks", "ident_of", "peer_pid", "grant_now", "grant_decide", "send_now", "fetch_now", "merge_now", "task_cmd", "member_ev", "member_instruct", "member_task_ctl", "ident_serve", "ident_connects", "ident_start", "ident_reply"]
 
 
 def _box_file(idem):
@@ -414,6 +414,7 @@ def _box_now_impl(pid, op, req, facts=None):
                "persona": T('常驻提示词只在{0}私聊里由主控交。', br.OWNER_NAME),
                "attach": tasks.tr("attach.refused"),   # 没核出来是哪一轮（终端、任务会话、脱离了会话的进程）：不给
                "sched": T('认不出是哪一轮：tasks.py sched 只在聊天、投递、任务回报这几种会话里用；定时运行自己不能开关定时任务。'),
+               "merge": tasks.tr("merge.err.ctrl_only"),
                **{x: T('认不出是哪一轮：tasks.py {0} 只在主控那一轮，或成员的任务里用（不属于成员的任务、定时运行本身不能建成员、开线、挂触发器、指定主负责人）。', x) for x in ("member", "line", "trigger", "project")}}.get(op, T('认不出是哪一轮'))
         return {"err": err, "unowned": True}
     if op in tasks.ops.OPS:
@@ -434,6 +435,17 @@ def _box_now_impl(pid, op, req, facts=None):
         time.sleep(0.1)
     else: return {"err": T('没办：只收主会话自己用 Bash 跑的命令，子代理、后台命令交不进来。'), "ctl": True}   # 只说给主控自己听：命令没进这一轮
     try:
+        if op == "merge":
+            if not (br.owner_chain_write(key, svc, aud) and speaker.get("type") == "human" and speaker.get("owner") is True and speaker.get("chat_type") == "p2p"):
+                return {"err": tasks.tr("merge.err.owner_p2p_only")}
+            mreq = {k.replace("-", "_"): v for k, v in req.items() if k != "op"}
+            before = dict(used)
+            res = tasks.merge_pr.merge_from_ctrl(tasks._me(), mreq, used=used, run=tasks._fetch_gh_run)
+            if used != before:
+                with br.BOX_LOCK:
+                    b2 = br.BOXES.get(tok)
+                    if b2 is not None: b2["used"].update(used)
+            return res
         if op == "secret":
             return {"err": tasks.tr("psecret.ask.lead_only", project=str(req.get("project") or "")), "unowned": True}
         if op == "attach":   # 终端接手的命令里有完整路径和会话号：只给主人私聊这一轮的主控（这一轮启动时服务写下的 svc），别的会话一律拒。身份只按来访进程认，不看环境变量
@@ -797,7 +809,7 @@ def send_now(me, req):
     except ValueError as x: return {"err": str(x)}
 
 
-TASK_CMDS = ("member", "line", "trigger", "project", "dispatch", "instruct", "plan", "board", "task", "skillhub", "need", "tree", "history", "fetch", "chatlog", "secret")   # 成员的任务能交的办事命令（5.0 S4）；history 看自己名下的任务历史
+TASK_CMDS = ("member", "line", "trigger", "project", "dispatch", "instruct", "plan", "board", "task", "skillhub", "need", "tree", "history", "fetch", "chatlog", "secret", "merge")   # 成员的任务能交的办事命令（5.0 S4）；history 看自己名下的任务历史
 READ_DO = {"member": ("list", "show", "templates"), "line": ("list",), "trigger": ("list",), "project": ("list", "show")}
 
 
@@ -911,6 +923,13 @@ def fetch_now(me, req):
     return {"ok": tasks.tr("fetch.pending", pid=pid)}
 
 
+def merge_now(me, m, t, req, rid=""):
+    """成员任务里申请合并（tasks.py merge）：参数键归一化连字符写法（--delete-branch → delete_branch）后交给合并核心，按任务身份走审批通道。"""
+    mreq = {k.replace("-", "_"): v for k, v in (req or {}).items() if k != "op"}
+    return tasks.merge_pr.request_from_task(tasks._me(), m, t, mreq, rid=rid, run=tasks._fetch_gh_run,
+                                            send_perm=br.perm_send, supersede_notify=br.perm_supersede_notify)
+
+
 def task_cmd(me, op, req):
     """成员的任务交来的 member、line、trigger、project、dispatch、instruct、plan、board（5.0）：认人看任务记录里的成员，不看请求；当场办，不进收件格。
     看（list、show）在岗成员都行；写要是项目主负责人或名下有线的成员。返回 {"ok": 文字} 或 {"err": 文字}。"""
@@ -942,6 +961,7 @@ def task_cmd(me, op, req):
     e = tasks.ops.check(op, dict(req))   # 套接字、发件箱两条路都在这里查字段
     if e: return {"err": e}
     rid = ((me.get("outbox_envelope") or {}) if isinstance(me, dict) else {}).get("rid") or ""
+    if op == "merge": return br.merge_now(me, m, t, req, rid=rid)
     if op == "secret":
         do = str(req.get("do") or "")
         own = str(m.get("project") or "")

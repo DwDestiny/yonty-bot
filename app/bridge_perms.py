@@ -16,7 +16,7 @@ def T(zh, *args):
 import json, os, re, secrets, shlex, subprocess, time
 
 __all__ = ["perm_execs", "perm_send", "perm_tick", "perm_command", "perm_decide", "perm_decide_structured", "perm_hold", "perm_wake", "perm_card", "perm_card_done",
-           "cards_on", "card_send", "card_update", "card_loop", "card_handle", "more_card", "agents_view_card", "perm_task_ask", "perm_sched_ask", "card_btn", "btn_rows", "event_loop", "menu_loop", "approval_public"]
+           "perm_supersede_notify", "cards_on", "card_send", "card_update", "card_loop", "card_handle", "more_card", "agents_view_card", "perm_task_ask", "perm_sched_ask", "card_btn", "btn_rows", "event_loop", "menu_loop", "approval_public"]
 
 _P = None
 def P():
@@ -248,9 +248,20 @@ def _ex_fetchrepo(tk, x, yes, why):
     return reply
 
 
+def _ex_mergepr(tk, x, yes, why):
+    """合并请求的审批执行器：批/拒都交给合并核心（实时重核成员、仓库、平台，按申请时的头提交和目标分支合并）；
+    给任务收件箱的说明复用恢复类说明的唯一入口（不新增 inbox_add 调用点）。"""
+    res, note = tk.merge_pr.execute_approved(tk, x, yes, why, run=tk._fetch_gh_run)
+    tid = (x.get("to") or {}).get("task")
+    if tid and note:
+        _perm_recovery_note(br.tasks, int(tid), note, idem=f"perm-merge:{x['id']}")
+    return res
+
+
 def perm_execs():
     return {"act": _ex_act, "grant": _ex_grant, "member": _ex_member, "task": _ex_task, "sched": _ex_sched, "schedupd": _ex_schedupd,
-            "schedread": _ex_schedread, "reg": _ex_reg, "hook": _ex_hook, "fetchrepo": _ex_fetchrepo, "psecret": _ex_psecret}
+            "schedread": _ex_schedread, "reg": _ex_reg, "hook": _ex_hook, "fetchrepo": _ex_fetchrepo, "psecret": _ex_psecret,
+            "mergepr": _ex_mergepr}
 
 
 # ---------- 发给主人 ----------
@@ -359,12 +370,22 @@ def perm_card_done(x, line):
         except Exception: br.log.exception("card update failed")
 
 
+def perm_supersede_notify(old_reqs):
+    """被同内容新单顶替的旧单：把旧卡标成已作废，并广播一条权限已解决事件。逐条兜底，单条通知失败不影响新单。"""
+    tk = br.tasks._me()
+    for old in old_reqs or []:
+        if not isinstance(old, dict): continue
+        try: br.perm_card_done(old, P().superseded_text(tk))
+        except Exception: br.log.exception("supersede card update failed for %s", old.get("id"))
+        _proto_call("emit_approval_resolved", br.approval_public(old))
+
+
 # ---------- 挂起和叫醒 ----------
 def perm_hold(x):
     """超时自动拒绝以后挂起请求方：等着的任务挂起（不开工、不回复）；在跑的任务和会话留一句话。"""
     tk, to = br.tasks._me(), x.get("to") or {}
     why = T('等{0}定权限请求 {1}（{2}：{3}），超时已自动拒绝', br.OWNER_NAME, x['id'], P().kind_label(tk, x['kind']), x['title'][:60])
-    told = x["exec"]["type"] in ("grant", "act")   # 这两类的执行器自己已经告诉申请方了
+    told = x["exec"]["type"] in ("grant", "act", "mergepr")   # 这三类的执行器自己已经告诉申请方了
     if to.get("task"):
         t = br.tasks.load(int(to["task"]))
         if not t: return
@@ -415,7 +436,11 @@ def perm_decide_structured(pid, choice, by=None):
     msg, x = P_.decide(tk, pid, choice, by, br.perm_execs())
     if x:
         if x0.get("status") == "expired": br.perm_wake(x)
-        br.perm_card_done(x, P_.choice_label(tk, choice) + T('（') + f"{by} {br.tasks.tzfmt('%m-%d %H:%M')}" + T('）'))
+        if x.get("status") in (P_.SUPERSEDED, "failed", "uncertain"):
+            line = tk.present.status_word("perm", x["status"], tk.LANG) + T('（') + f"{by} {br.tasks.tzfmt('%m-%d %H:%M')}" + T('）')
+        else:
+            line = P_.choice_label(tk, choice) + T('（') + f"{by} {br.tasks.tzfmt('%m-%d %H:%M')}" + T('）')
+        br.perm_card_done(x, line)
         approval = br.approval_public(x)
         _proto_call("emit_approval_resolved", approval)
         return {"ok": True, "error": "", "approval": approval, "message": str(msg)}
