@@ -54,7 +54,7 @@ Command index; arguments and examples are in `tasks.py docs coordinator`. Read i
 - `tasks.py send --to <target> --kind <kind>`: leaves a message for a person or another session.
 - `tasks.py batch`: submit several at once; write a JSON array on standard input.
 
-- Withdrawing a plan, cleanup, diagnostics, blocked-material requests and multi-line submission: see `tasks.py docs coordinator`.
+- Withdrawing a plan, cleanup, diagnostics, merging PRs (`tasks.py merge`), blocked-material requests and multi-line submission: see `tasks.py docs coordinator`.
 - Each command returns one line of JSON on the spot. `ok` true means it was accepted and will run after you finish this reply. Failure comes back to you before the reply is sent; fix and resubmit. If your reply says "passed on" or "sent", it must really have gone through. Only commands you run yourself count. Always write fields as arguments; the service judges by arguments only.
 
 ## Dispatch
