@@ -1,7 +1,7 @@
 """代码平台登记表：一个平台一行；对外的模块级入口。
 
 Input:  git origin 的远端地址、平台名、实例配置
-Output: get / detect / of_repo / ref / network_ref / caps / legacy_cloud_host；平台对象和 RepoRef
+Output: get / detect / of_repo / ref / network_ref / caps / legacy_cloud_host；平台对象、RepoRef 和合并请求的模型、异常（MRInfo、MrLookupError、MrMergeError）
 Pos:    代码平台层入口。加一个平台是加 PLATFORMS 一行和一个 app/platforms/<名字>.py；登记表里没有的名字抛 KeyError，
         没注册的 host 返回 None 或报带 host 名的错误，不悄悄按 GitHub 处理。
         已知边界：本地仓库只按字面读 .git/config 里 [remote "origin"] 的 url；段头带注释的写法认不出，
@@ -11,7 +11,7 @@ Pos:    代码平台层入口。加一个平台是加 PLATFORMS 一行和一个 
 import os
 import re
 
-from .base import LOOKUP_WHY, Caps, MRLink, MergeRequest, MrLookupError, Platform, RepoRef, ReviewEvent, is_local, tr
+from .base import LOOKUP_WHY, MERGE_WHY, Caps, MRInfo, MRLink, MergeRequest, MrLookupError, MrMergeError, Platform, RepoRef, ReviewEvent, is_local, tr
 from .github import GitHubPlatform
 from .codeup import CodeupPlatform
 
@@ -148,5 +148,5 @@ def legacy_cloud_host():
     return next((cls.host for cls in PLATFORMS.values() if cls.caps.cloud_clone), "")
 
 
-__all__ = ["PLATFORMS", "Caps", "MergeRequest", "MrLookupError", "LOOKUP_WHY", "Platform", "RepoRef", "ReviewEvent",
+__all__ = ["PLATFORMS", "Caps", "MergeRequest", "MRInfo", "MrLookupError", "MrMergeError", "LOOKUP_WHY", "MERGE_WHY", "Platform", "RepoRef", "ReviewEvent",
            "get", "detect", "of_repo", "ref", "network_ref", "caps", "legacy_cloud_host", "remote_host", "origin_url"]
