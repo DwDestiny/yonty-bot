@@ -411,6 +411,22 @@ class RequestFromTask(Base):
         self.assertEqual((r["status"], self.perms.finished[-1][1]), ("uncertain", "uncertain"))
 
 
+class PlatformRegistry(Base):
+    def test_class_entry_uses_registry_singleton(self):
+        made = []
+        class Cls(FakePlatform):
+            def __init__(self): made.append(1); super().__init__()
+        gets = []
+        def get(name):
+            gets.append(name)
+            if name != "fakehub": raise KeyError(name)
+            return self.platform   # 登记表里的单例
+        self.tk.platforms = types.SimpleNamespace(PLATFORMS={"fakehub": Cls}, get=get, MRLink=MRLink, ref=self.platform.parse_remote)
+        self.assertEqual(list(MP._platforms(self.tk)), [self.platform])
+        self.assertIs(MP._platform_named(self.tk, "fakehub"), self.platform)
+        self.assertEqual((made, gets), ([], ["fakehub", "fakehub"]))   # 走 ps.get 的单例，没有 cls() 重新造
+
+
 class MergeFromCtrl(Base):
     def test_logs_before_merge_and_blocks_same_pr_twice(self):
         used = {}
@@ -493,6 +509,32 @@ class Runner(Base):
         self.assertEqual(cm.exception.why, "no_tool")
         self.exe, self.tk._mod = "", lambda name: self.perms if name == "perms" else self.updates
         self.assertIn(I18N.tr("zh", "merge.err.no_tool"), MP.merge_from_ctrl(self.tk, {"pr": self.url})["err"])   # 到入口是 no_tool 的回执，不是 bad_reply
+
+
+    def test_updates_run_timeout_texts_raise_timeout_error(self):
+        zh, en = I18N.tr("zh", "update.run_timeout_one", minutes=1), I18N.tr("en", "update.run_timeout_one", minutes=1)
+        for text in (zh, en, I18N.tr("zh", "update.run_timeout", minutes=3), "git: operation timed out and took more than 1 minute"):
+            self.updates.run = lambda cmd, _t=text, **kw: (1, _t)
+            with self.assertRaises(TimeoutError, msg=text) as cm: MP._runner(self.tk)(["gh", "pr", "view", "20"])
+            self.assertEqual(str(cm.exception), text)
+        self.updates.run = lambda cmd, **kw: (1, "fatal: authentication failed")
+        self.assertEqual(MP._runner(self.tk)(["gh", "pr", "view", "20"]).returncode, 1)   # 其它失败照旧返回，不冒充超时
+
+    def test_updates_run_timeout_triggers_mr_info_selfcheck_end_to_end(self):
+        zh, en = I18N.tr("zh", "update.run_timeout_one", minutes=1), I18N.tr("en", "update.run_timeout_one", minutes=1)
+        for text in (zh, en):   # 中英文超时文案都触发只读自查；已合入按成功收口
+            self.platform.calls.clear(); self.platform.states = {}; self.platform.last = ""
+            seq = []
+            self.updates.run = lambda cmd, _seq=seq, _t=text, **kw: (_seq.append(1) or ((self.platform.states.update({"20": "merged"}) or (1, _t)) if len(_seq) == 3 else (0, "ok")))
+            r = MP.merge_from_ctrl(self.tk, {"pr": self.url})
+            self.assertEqual(r.get("status"), "merged", (text, r))
+            self.assertEqual([c[0] for c in self.platform.calls], ["mr_info", "mr_info", "merge_mr", "mr_info"])   # 第三次超时后又查了一次快照
+        self.platform.calls.clear(); self.platform.states = {}; self.platform.last = ""; self.platform.info_why_after = "offline"   # 自查查不到
+        seq = []
+        self.updates.run = lambda cmd, _seq=seq, **kw: (_seq.append(1) or ((1, en) if len(_seq) == 3 else (0, "ok")))
+        r = MP.merge_from_ctrl(self.tk, {"pr": self.url})
+        self.assertEqual((r.get("status"), r.get("err")), ("uncertain", I18N.tr("zh", "merge.err.uncertain", url=self.url)))
+        self.assertEqual(self.tk.decisions[-1][1]["status"], "uncertain")
 
 
 class ExecuteApproved(Base):

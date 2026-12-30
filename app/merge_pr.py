@@ -8,8 +8,7 @@ Pos:    app/ 下独立合并模块。平台细节只经 tk.platforms 的多态�
         绝不对任务沙箱的 worktree 跑 git：仓库地址只从项目受控主仓问 origin（经 tk.git）。任何一步出错都按“不能合并”处理：判定 False，入口 {"err": …}。
 """
 
-import os, re, sys, time, types
-import urllib.parse
+import os, re, sys, time, types, urllib.parse, logging
 
 METHODS = ("merge", "squash", "rebase")
 KIND = "不可逆"   # 权限请求的危险类别（perms.KINDS 之一）：合并写进目标分支，撤不回
@@ -37,6 +36,7 @@ class MrFailed(ValueError):
 
 def _bad(tk, key="merge.err.bad_pr", **kw): return MrFailed("unsupported", msg=tk.tr(key, **kw))
 
+def _warn(where, e): logging.getLogger("bridge").warning("merge_pr %s failed: %s: %s", where, type(e).__name__, e)
 
 def _msg(tk, why, url="", detail="", state=""):
     key = WHY_KEY.get(why) or ("merge.err.network" if why.startswith("proxy_") else "merge.err.unknown")
@@ -51,7 +51,7 @@ def _call(tk, url, fn, *a, **kw):
     except MrFailed:
         raise
     except Exception as e:
-        why = str(getattr(e, "why", "") or "")
+        why = str(w) if (w := getattr(e, "why", "")) else ""
         if why not in KNOWN_WHY and not why.startswith("proxy_"):
             why = "timeout" if isinstance(e, TimeoutError) or type(e).__name__ == "TimeoutExpired" else "unknown"
         detail, state = str(getattr(e, "detail", "") or ""), str(getattr(e, "state", "") or "")
@@ -60,7 +60,7 @@ def _call(tk, url, fn, *a, **kw):
 
 def _yesno(tk, flag):
     try: return tk.i18n.label("yesno", "yes" if flag else "no", tk.LANG)
-    except Exception: return "yes" if flag else "no"
+    except Exception as e: _warn("_yesno", e); return "yes" if flag else "no"
 
 
 def _method(tk, raw):
@@ -81,10 +81,11 @@ def _flag(tk, raw, name):
 
 def _platforms(tk):
     """登记表里的平台对象（tk.platforms.PLATFORMS 的值是类就经登记表取实例）。"""
-    for name, cls in (getattr(getattr(tk, "platforms", None), "PLATFORMS", None) or {}).items():
+    ps = getattr(tk, "platforms", None)
+    for name, cls in (getattr(ps, "PLATFORMS", None) or {}).items():
         if not isinstance(cls, type): yield cls; continue
         try: yield ps.get(name)
-        except Exception: yield cls()
+        except Exception as e: _warn("_platforms", e); yield cls()
 
 
 def _platform_named(tk, name): return next((p for p in _platforms(tk) if getattr(p, "name", "") == name), None)
@@ -92,8 +93,9 @@ def _platform_named(tk, name): return next((p for p in _platforms(tk) if getattr
 
 def _can_merge(tk, p):
     """平台启用、能力表声明能合并，缺一个都按没启用报。"""
+    ok = False
     try: ok = bool(p.enabled(tk.CFG)) and bool(getattr(getattr(p, "caps", None), "merge_request_merge", False))
-    except Exception: ok = False
+    except Exception as e: _warn("_can_merge", e)
     if not ok: raise _bad(tk, "merge.err.platform_disabled", platform=getattr(p, "name", "") or "?")
 
 
@@ -115,8 +117,8 @@ def member_has_open_line(tk, m) -> bool:
         if not m.get("line"): return False
         s = M.line_get(tk, m.get("repo") or "", m["line"])
         return True if s is None else bool((s.get("line") or {}).get("open"))
-    except Exception:
-        return False
+    except Exception as e: _warn("member_has_open_line", e)
+    return False
 
 
 def member_can_merge(tk, m) -> bool:
@@ -124,8 +126,8 @@ def member_can_merge(tk, m) -> bool:
     try:
         if not m or m.get("status") != "active" or m.get("temp") or m.get("legacy_schedule"): return False
         return bool(tk.members.is_lead(tk, m) or member_has_open_line(tk, m))
-    except Exception:
-        return False
+    except Exception as e: _warn("member_can_merge", e)
+    return False
 
 
 def task_chain_ok(tk, t) -> bool:
@@ -134,8 +136,8 @@ def task_chain_ok(tk, t) -> bool:
         if not t or t.get("schedule") or tk.is_system_task(t): return False
         ini = tk.clean_initiator(tk.task_initiator(t)) or {}
         return ini.get("type") == "human" and ini.get("owner") is True
-    except Exception:
-        return False
+    except Exception as e: _warn("task_chain_ok", e)
+    return False
 
 
 def repo_id_of(ref) -> str: return f"{ref.host.lower()}/{ref.path.lower()}"
@@ -147,7 +149,7 @@ def exec_ref_of(ref, number) -> str: return f"{ref.platform}:{repo_id_of(ref)}#{
 def _unread(tk, t):
     """任务里没取的真人指令；查不出来按“有”算（先取完再说）。"""
     try: return [x for x in tk.inbox_unfetched(t["id"], kind=tk.INSTRUCTION_KIND) if x] if t.get("id") is not None else []
-    except Exception: return [{"n": "?"}]
+    except Exception as e: _warn("_unread", e); return [{"n": "?"}]
 
 
 def _origin_of(tk, main):
@@ -162,10 +164,9 @@ def _project_repos_map(tk, proj, m=None):
     container = M.container_of_repo(tk, proj or (m or {}).get("project") or "") or M.container_of_name(tk, proj or "")
     for r in (M.repos_of_project(tk, container) or []) if container else []:
         try:
-            main = os.path.realpath(os.path.expanduser(str(r)))
-            ref = _origin_of(tk, main) if os.path.isdir(main) else None
+            main = os.path.realpath(os.path.expanduser(str(r))); ref = _origin_of(tk, main) if os.path.isdir(main) else None
             if ref: out[(ref.platform, ref.host.lower(), ref.path.lower())] = (main, ref)
-        except Exception: continue   # 读不到、认不出平台的不进表
+        except Exception as e: _warn("_project_repos_map", e)   # 读不到、认不出平台的不进表
     return out
 
 
@@ -180,10 +181,9 @@ def _pick_main(tk, repo, repos):
 def _validate_pr_url(tk, raw):
     """合并请求链接 → (平台对象, MRLink)：只收 https、不带用户名密码、不写非默认端口的地址；显式写了默认端口 :443 的先去掉再交各平台的 parse_mr_url（它们的正则不认端口）。"""
     if "://" not in (text := str(raw or "").strip()): raise _bad(tk)
-    try:
-        u = urllib.parse.urlsplit(text)
-        if u.scheme != "https" or u.username is not None or u.password is not None or u.port not in (None, 443) or not u.hostname: raise _bad(tk)
+    try: u = urllib.parse.urlsplit(text)
     except ValueError: raise _bad(tk)   # 地址写坏了（端口不是数字、方括号不配对）
+    if u.scheme != "https" or u.username is not None or u.password is not None or u.port not in (None, 443) or not u.hostname: raise _bad(tk)
     if u.port == 443: text = urllib.parse.urlunsplit((u.scheme, u.netloc.rsplit(":", 1)[0], u.path, u.query, u.fragment))
     for p in _platforms(tk):
         fn = getattr(p, "parse_mr_url", None)
@@ -202,8 +202,7 @@ def _pick_repo(tk, repo, project_repos, default_repo, project):
             ref = _origin_of(tk, main) if main and not err else None
             if err or ref is None: raise MrFailed("unsupported", msg=str(err) or tk.tr("merge.err.repo_outside", project=project))
             return main, ref
-    key = _pick_main(tk, pick, project_repos)
-    if key is None: raise _bad(tk, "merge.err.repo_outside", project=project)
+    if (key := _pick_main(tk, pick, project_repos)) is None: raise _bad(tk, "merge.err.repo_outside", project=project)
     return project_repos[key]
 
 
@@ -219,8 +218,7 @@ def _resolve_pr(tk, pr, repo="", project_repos=None, default_repo="", project=""
     """--pr / --repo → (平台对象, MRLink, 受控主仓目录)。给了项目主仓表（成员任务里）只认表里的仓库，链接里的仓库也要落在表里；没给（主控）纯数字必须写 --repo。"""
     text = str(pr or "").strip()
     if "://" in text:
-        platform, link = _validate_pr_url(tk, text)
-        want = (link.repo.platform, link.repo.host.lower(), link.repo.path.lower())
+        platform, link = _validate_pr_url(tk, text); want = (link.repo.platform, link.repo.host.lower(), link.repo.path.lower())
         if project_repos is None: return platform, link, _main_of_ref(tk, link.repo)
         if (repo.strip() and _pick_main(tk, repo, project_repos) != want) or want not in project_repos: raise _bad(tk, "merge.err.repo_outside", project=project)
         return platform, link, project_repos[want][0]
@@ -242,12 +240,16 @@ def _project_token(tk, platform_obj, proj):
     密钥库坏了照抛（不回退、不当成没配）；平台没声明密钥名或不知道项目就是空串，由平台取主机令牌。"""
     ps, sn = getattr(tk, "psecrets", None), getattr(platform_obj, "secret_name", "") or ""
     if ps is None or not sn or not proj: return ""
-    try:
-        fn = getattr(ps, "resolve_project_secret", None)
-        got = fn(tk, proj, sn) if callable(fn) else ps.resolve_codeup_token(tk, proj, cfg=tk.CFG, platform=platform_obj)
-        return str((got[0] if isinstance(got, (tuple, list)) else got) or "")
+    try: fn = getattr(ps, "resolve_project_secret", None); got = fn(tk, proj, sn) if callable(fn) else ps.resolve_codeup_token(tk, proj, cfg=tk.CFG, platform=platform_obj); return str((got[0] if isinstance(got, (tuple, list)) else got) or "")
     except Exception as e:
         raise ValueError(str(e) or type(e).__name__) from e
+
+
+def _timeout_out(tk, out):
+    s, low, marks = str(out or ""), str(out or "").lower(), ()
+    try: marks = (tk.i18n.tr("zh", "update.run_timeout_one", minutes=1), tk.i18n.tr("en", "update.run_timeout_one", minutes=1), tk.tr("update.run_timeout_one", minutes=1), tk.tr("update.run_timeout", minutes=1))
+    except Exception as e: _warn("update_timeout_text", e)
+    return any(m and (s.strip() == m.strip() or m in s) for m in marks) or (("没完成" in s or "timed out" in low or "did not finish" in low) and ("超过" in s or "more than" in low))
 
 
 def _runner(tk, run=None):
@@ -261,6 +263,7 @@ def _runner(tk, run=None):
         exe = which(cmd[0]) if callable(which) else None
         if not exe: raise MrFailed("no_tool", msg=_msg(tk, "no_tool"))   # _call 对 MrFailed 原样抛：回执在这里就备好
         rc, out = upd.run([exe, *cmd[1:]], timeout=60, env=dict(os.environ, GIT_TERMINAL_PROMPT="0"), cwd=getattr(tk, "ROOT", None) or None)
+        if rc != 0 and _timeout_out(tk, out): raise TimeoutError(out)
         return types.SimpleNamespace(returncode=rc, stdout=out, stderr="")
     return _run
 
@@ -290,18 +293,19 @@ def rule_auto_ok(tk, exec_, subject, to, key) -> bool:
         platform = _platform_named(tk, want[0])
         if want not in _project_repos_map(tk, m.get("project"), m) or platform is None: return False
         try: return bool(platform.enabled(tk.CFG)) and bool(getattr(getattr(platform, "caps", None), "merge_request_merge", False)) and key == _key_of(*want)
-        except Exception: return False
-    except Exception:
+        except Exception as e: _warn("rule_auto_ok", e)
         return False
+    except Exception as e: _warn("rule_auto_ok", e)
+    return False
 
 
 def _perform_merge(tk, platform, link, spec, run, token):
     """真合并：先取实时快照核对（开着、头和目标分支跟申请时一样），再调平台的 merge_mr；超时后只读自查一次。返回 {"status", "msg", "url", "method"}：
     status 是 merged、平台原因码（timeout 是超时后自查仍开着）或 uncertain（自查也失败）。"""
     url, method = spec.get("url") or getattr(link, "url", "") or "", _method(tk, spec.get("method"))   # 老单存的是空串：照 merge
+    after = None
     try:
-        info, url = _info(tk, platform, link, run, token)
-        state = str(getattr(info, "state", "") or "")
+        info, url = _info(tk, platform, link, run, token); state = str(getattr(info, "state", "") or "")
         if state != "open": raise MrFailed("not_open", state=state, msg=tk.tr("merge.err.not_open", url=url, state=state))
         head, target = str(getattr(info, "head_sha", "") or ""), str(getattr(info, "target", "") or "")
         if spec.get("head_sha") and head != spec["head_sha"]: raise MrFailed("head_changed", msg=tk.tr("merge.err.head_changed", url=url))
@@ -310,8 +314,8 @@ def _perform_merge(tk, platform, link, spec, run, token):
               run=_runner(tk, run), cfg=tk.CFG, token=token)
     except MrFailed as e:
         if e.why != "timeout": return {"status": e.why, "msg": e.msg, "url": url, "method": method}
-        try: after = str(getattr(_call(tk, url, platform.mr_info, link, run=_runner(tk, run), cfg=tk.CFG, token=token), "state", "") or "")   # 只读自查
-        except MrFailed: after = None
+        try: st = _call(tk, url, platform.mr_info, link, run=_runner(tk, run), cfg=tk.CFG, token=token); after = str(getattr(st, "state", "")) if getattr(st, "state", "") else ""   # 只读自查
+        except MrFailed as e: _warn("merge_selfcheck", e)
         if after is None: return {"status": "uncertain", "msg": tk.tr("merge.err.uncertain", url=url), "url": url, "method": method}
         if after == "open": return {"status": "timeout", "msg": e.msg, "url": url, "method": method}
         if after != "merged": return {"status": "not_open", "msg": tk.tr("merge.err.not_open", url=url, state=after), "url": url, "method": method}
@@ -321,8 +325,7 @@ def _perform_merge(tk, platform, link, spec, run, token):
 def _spec_of(tk, m, ref, link, info, method, delete, container):
     """审批请求要办的内容（进指纹）：仓库、编号、分支、头提交、方式；不带任务号和理由（同一合并请求换任务、换理由还是同一份内容）。"""
     return {"platform": ref.platform, "host": ref.host, "path": ref.path, "slug": ref.slug, "number": str(link.number),
-            "url": getattr(info, "url", "") or getattr(link, "url", ""), "source": getattr(info, "source", ""), "target": getattr(info, "target", ""),
-            "head_sha": str(getattr(info, "head_sha", "") or ""), "method": method, "delete_branch": bool(delete), "member": m["name"], "project": container, "who": tk.members.display(m)}
+            "url": getattr(info, "url", "") or getattr(link, "url", ""), "source": getattr(info, "source", ""), "target": getattr(info, "target", ""), "head_sha": str(getattr(info, "head_sha", "") or ""), "method": method, "delete_branch": bool(delete), "member": m["name"], "project": container, "who": tk.members.display(m)}
 
 
 def _card(tk, m, ref, link, info, method, delete, why):
@@ -352,8 +355,7 @@ def request_from_task(tk, m, t, req, rid="", run=None, send_perm=None, supersede
         ini = tk.clean_initiator(tk.task_initiator(t)) or {}
         if ini.get("chat_type") == "group": return {"err": tk.tr("merge.err.owner_p2p_only")}
         if unread := _unread(tk, t): return {"err": tk.tr("merge.err.unread_inbox", items=", ".join(f"i{x.get('n', '?')}" for x in unread[:20]))}
-        proj, M = m.get("project") or "", tk.members
-        repos = _project_repos_map(tk, proj, m)
+        proj, M = m.get("project") or "", tk.members; repos = _project_repos_map(tk, proj, m)
         platform, link, _main = _resolve_pr(tk, req.get("pr"), str(req.get("repo") or ""), repos, m.get("repo") or "", proj)
         _can_merge(tk, platform)
         token = _project_token(tk, platform, M.container_of_name(tk, proj))
@@ -362,8 +364,7 @@ def request_from_task(tk, m, t, req, rid="", run=None, send_perm=None, supersede
         method, delete, why = _method(tk, req.get("method")), _flag(tk, req.get("delete_branch"), "delete-branch"), str(req.get("why") or "").strip()
         ref = link.repo
         spec = _spec_of(tk, m, ref, link, info, method, delete, M.container_of_name(tk, proj))
-        exec_ = {"type": TYPE, "spec": spec, "ref": exec_ref_of(ref, link.number)}
-        title, lines = _card(tk, m, ref, link, info, method, delete, why)
+        exec_ = {"type": TYPE, "spec": spec, "ref": exec_ref_of(ref, link.number)}; title, lines = _card(tk, m, ref, link, info, method, delete, why)
         P = tk._mod("perms")
         st, payload, *rest = P.ask_mergepr(tk, KIND, title, lines, exec_, subject=m["name"], key=perm_key_of(ref), can_always=True,
                                            to={"task": t["id"]}, by=M.display(m), channel=ini.get("channel") or "")
@@ -373,7 +374,7 @@ def request_from_task(tk, m, t, req, rid="", run=None, send_perm=None, supersede
         return {"err": str(e)}
     if (sup := (rest[0] if rest else [])) and callable(supersede_notify):   # 被顶替的旧单（pending 和 auto 两条路 ask_mergepr 都已写成 superseded）：灰卡、广播；发不发得出去不影响新单
         try: supersede_notify(sup)
-        except Exception: pass
+        except Exception as e: _warn("supersede_notify", e)
     if st == "auto":
         pid = payload.get("pid") if isinstance(payload, dict) else payload
         r = _perform_merge(tk, platform, link, spec, run, token)
@@ -383,8 +384,9 @@ def request_from_task(tk, m, t, req, rid="", run=None, send_perm=None, supersede
         return {"err": r["msg"], "status": r["status"], "pid": pid, "url": r["url"]}
     if st == "reuse": return {"ok": tk.tr("merge.ok.reused", pid=payload, url=url), "status": "pending", "pid": payload, "url": url}
     pid = payload
+    sent = False
     try: sent = bool(send_perm(P.get(tk, pid))) if callable(send_perm) else False
-    except Exception: sent = False
+    except Exception as e: _warn("send_perm", e)
     if not sent:
         _deny(tk, P, pid, tk.tr("merge.err.unsent"))
         return {"err": tk.tr("merge.err.unsent")}
@@ -395,12 +397,10 @@ def merge_from_ctrl(tk, req, used=None, run=None) -> dict:
     """主控在主人私聊里直接合并：--pr 是链接或编号（编号必须带 --repo，按登记项目或 tk.check_repo 认）。同一轮里同一个合并请求只合一次（used）。先取实时快照，再写前置决策日志 merge_pr_ctrl_start，合并后写 merge_pr_ctrl 终态。"""
     req = req if isinstance(req, dict) else {}
     try:
-        platform, link, main = _resolve_pr(tk, req.get("pr"), str(req.get("repo") or ""))
-        _can_merge(tk, platform)
+        platform, link, main = _resolve_pr(tk, req.get("pr"), str(req.get("repo") or "")); _can_merge(tk, platform)
         idem = exec_ref_of(link.repo, link.number)
         if used is not None and used.get(idem): return {"err": tk.tr("merge.err.already_merged_turn", url=getattr(link, "url", ""))}
-        token = _project_token(tk, platform, tk.members.container_of_repo(tk, main) if main else "")
-        info, url = _info(tk, platform, link, run, token)
+        token = _project_token(tk, platform, tk.members.container_of_repo(tk, main) if main else ""); info, url = _info(tk, platform, link, run, token)
         if (state := str(getattr(info, "state", "") or "")) != "open": return {"err": tk.tr("merge.err.not_open", url=url, state=state)}
         spec = {"url": url, "target": getattr(info, "target", ""), "head_sha": str(getattr(info, "head_sha", "") or ""),
                 "method": _method(tk, req.get("method")), "delete_branch": _flag(tk, req.get("delete_branch"), "delete-branch")}
@@ -428,8 +428,7 @@ def execute_approved(tk, x, yes, why, run=None) -> tuple:
     try:
         m = tk.members.get(tk, spec.get("member"))
         if not member_can_merge(tk, m): return failed(tk.tr("merge.err.member_lost"))
-        key = (str(spec.get("platform") or ""), str(spec.get("host") or "").lower(), str(spec.get("path") or "").lower())
-        repos = _project_repos_map(tk, m.get("project"), m)
+        key = (str(spec.get("platform") or ""), str(spec.get("host") or "").lower(), str(spec.get("path") or "").lower()); repos = _project_repos_map(tk, m.get("project"), m)
         if key not in repos: return failed(tk.tr("merge.err.repo_outside", project=m.get("project") or ""))
         platform = _platform_named(tk, key[0])
         if platform is None: return failed(tk.tr("merge.err.platform_disabled", platform=key[0] or "?"))
