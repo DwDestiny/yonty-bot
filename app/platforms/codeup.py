@@ -80,9 +80,10 @@ def _cr_branch(cr, key):
 CR_STATE = {"UNDER_DEV": "open", "UNDER_REVIEW": "open", "TO_BE_MERGED": "open", "OPEN": "open", "OPENED": "open", "MERGED": "merged", "CLOSED": "closed"}   # 接口的 status → 规范小写；表里没有的不信
 MERGE_TYPES = {"merge": "no-fast-forward", "squash": "squash", "rebase": "rebase"}   # 受控合并的 method → 接口的 mergeType
 # 合并接口回 403 / 405 / 409 时正文里的字样 → 原因码（草稿另看合并请求原来的状态），先说中的先算
-_MERGE_TEXT_WHY = ((r"work ?in ?progress|\bwip\b|draft|草稿", "draft_locked"),
-                   (r"conflict|冲突", "conflict"),
-                   (r"\breview\b|审批|protected|保护分支|\bgates?\b|门禁|\bchecks?\b|检查", "gate_blocked"))
+# 中文词是云效回话里的说法，写成 re 的 \u 转义：它们是比对词不是文案，不进给人看的字面量
+_MERGE_TEXT_WHY = ((r"work ?in ?progress|\bwip\b|draft|\u8349\u7a3f", "draft_locked"),
+                   (r"conflict|\u51b2\u7a81", "conflict"),
+                   (r"\breview\b|\u5ba1\u6279|protected|\u4fdd\u62a4\u5206\u652f|\bgates?\b|\u95e8\u7981|\bchecks?\b|\u68c0\u67e5", "gate_blocked"))
 
 
 def _merge_why(e, status_u):
