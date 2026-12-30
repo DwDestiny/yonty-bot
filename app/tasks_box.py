@@ -40,7 +40,7 @@ def _load_wfpath():
 
 wfpath = _load_wfpath()
 
-__all__ = ["STATE", "_rp", "_fetch_addr", "_pkg_root", "_pkg_roots", "_tool_runtime_scan", "_tool_runtime_roots", "_tool_runtime_link_args", "_ro_mounts", "_under", "_cover", "_box_base", "BoxTooBig", "BoxCantCover", "_fit", "_scope_reads", "private_rules", "is_private", "link_hops", "named_private", "_private_spots", "_private_spot", "_keep_public", "_keep_links", "_tool_names", "_tell_private_tools", "_private_cover", "transcript_dir", "_inst_files", "box_policy", "box_config", "box_files", "attach_private", "attach_allowed", "attach_inherit", "attach_stage", "sandbox", "box_why", "_sandbox", "shell_box", "shell_home", "probe_box", "_scope", "_to_ok", "_to_note", "_outbox_do", "outbox_drain", "_acting", "_outbox_bg", "_outbox_one", "_outbox_ack", "marks_drain", "outbox_has_pending_reply", "_freezer", "freeze_tick", "unit_journal", "unit_result", "lost_text", "alive", "stop", "charge_killed", "tzfmt", "bjtime", "git", "default_branch", "branch_ref", "content_merged", "start_ref", "chat_bucket_of", "is_persistent_chat_worktree", "persistent_chat_worktree_path", "persistent_chat_lock_path", "persistent_chat_agy_manifest", "persistent_clone_box_task", "make_worktree", "clone_git", "clone_fetch", "fetch_spec", "fetch_direct", "fetch_perm_scope", "fetch_perm_lines", "fetch_execute", "_mr_detail", "_mr_lookup_failed"]
+__all__ = ["STATE", "_rp", "_fetch_addr", "_pkg_root", "_pkg_roots", "_tool_runtime_scan", "_tool_runtime_roots", "_tool_runtime_link_args", "_ro_mounts", "_under", "_cover", "_box_base", "BoxTooBig", "BoxCantCover", "_fit", "_scope_reads", "private_rules", "is_private", "link_hops", "named_private", "_private_spots", "_private_spot", "_keep_public", "_keep_links", "_tool_names", "_tell_private_tools", "_private_cover", "transcript_dir", "_inst_files", "box_policy", "box_config", "box_files", "attach_private", "attach_allowed", "attach_inherit", "attach_stage", "sandbox", "box_why", "_sandbox", "shell_box", "shell_home", "probe_box", "_scope", "_to_ok", "_to_note", "_outbox_do", "outbox_drain", "_acting", "_outbox_bg", "_outbox_one", "_outbox_ack", "marks_drain", "outbox_has_pending_reply", "_freezer", "freeze_tick", "unit_journal", "unit_result", "lost_text", "alive", "stop", "charge_killed", "tzfmt", "bjtime", "git", "default_branch", "branch_ref", "content_merged", "start_ref", "chat_bucket_of", "is_persistent_chat_worktree", "persistent_chat_worktree_path", "persistent_chat_lock_path", "persistent_chat_agy_manifest", "persistent_clone_box_task", "make_worktree", "clone_git", "clone_fetch", "fetch_spec", "fetch_direct", "fetch_perm_scope", "fetch_perm_lines", "fetch_execute", "_mr_detail", "_mr_lookup_failed", "_fetch_gh_run"]
 
 
 def _rp(p): return os.path.realpath(tk.X(p))
@@ -874,7 +874,7 @@ def _too_long_ack(tid, rid):
 def _slow_outbox_row(r):
     """要在慢命令通道里办的发件箱行：动作可能几分钟；带 --grep 的分页读会把正则交给匹配子进程，也可能跑满时限；
     mr_scan、push_scan 在可见性缓存过期时要现查 gh repo view，走网络，不能占着服务的节拍。"""
-    return r.get("op") in ("act", "mr_scan", "push_scan") or (r.get("op") == "grant" and str(r.get("do") or "") == "read" and r.get("file") and str(r.get("grep") or ""))
+    return r.get("op") in ("act", "merge", "mr_scan", "push_scan") or (r.get("op") == "grant" and str(r.get("do") or "") == "read" and r.get("file") and str(r.get("grep") or ""))
 
 
 def outbox_drain(tid, slow=None, budget=None):
@@ -902,7 +902,7 @@ def outbox_drain(tid, slow=None, budget=None):
                 r = {}
                 try:
                     r = outbox.parse(line)
-                    rid, act = r.get("rid"), r.get("op") == "act"
+                    rid, act = r.get("rid"), r.get("op") in ("act", "merge")
                     slowop = _slow_outbox_row(r)
                     if rid and rid in done: continue
                     if r.get("op") in ("reply", "send") and not dl.KEY:
@@ -977,10 +977,10 @@ def _outbox_one(tid, r):
 
 def _outbox_ack(tid, r, ok, msg):
     if not ok: tk.decide(T('发件箱没办'), task=tid, op=r.get("op"), why=msg)
-    try: late = r.get("op") == "act" and time.time() - float(r.get("ts") or time.time()) >= float(r.get("wait") or 60)
+    try: late = r.get("op") in ("act", "merge") and time.time() - float(r.get("ts") or time.time()) >= float(r.get("wait") or 60)
     except (TypeError, ValueError): late = False
     if late:   # #121：动作跑得比箱里等回执的时间长，箱里那边已经说“没等到”：结果另进收件箱，不丢
-        try: tk.inbox_add(tid, "服务", False, T('你之前提交的动作，当时没等到回执，现在办完了（{0}）：\n{1}', T('办成') if ok else T('没办成'), msg), kind="留言")
+        try: tk.inbox_add(tid, "服务", False, tk.tr("merge.outbox_late", state=("merged" if ok else "failed"), msg=msg) if r.get("op") == "merge" else T('你之前提交的动作，当时没等到回执，现在办完了（{0}）：\n{1}', T('办成') if ok else T('没办成'), msg), kind="留言")
         except Exception: pass
     if r.get("rid"): fsio.append(os.path.join(tk.tdir(tid), "outbox.ack.jsonl"),
                                  json.dumps({"rid": r["rid"], "op": r.get("op"), "device": r.get("device"), "turn": (tk.load(tid) or {}).get("turn"),
@@ -1590,13 +1590,13 @@ def _fetch_git(args, timeout=600, auth=None, proxy=None):
 
 def _fetch_gh_run(cmd, **kw):
     """GitHub 平台层要的进程执行器：它只拼 gh 形状的 argv，真正起进程在这里换成绝对路径。起不了、等超时都抛平台的原因错（MrLookupError），
-    回执按原因说下一步。"""
+    回执按原因说下一步。cwd 可选（默认实例根 tk.ROOT），合并通道按平台层要的工作目录传。"""
     exe = tk.agents._which_secure("gh")
     if not exe: raise tk.platforms.MrLookupError("no_tool")
     env = dict(os.environ, GIT_TERMINAL_PROMPT="0")
     try:
         p = tk.agents._spawn_group([exe, *cmd[1:]], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                                    text=True, env=env)
+                                    text=True, env=env, cwd=kw.get("cwd") or tk.ROOT)
     except OSError as e:
         raise tk.platforms.MrLookupError("no_tool") from e
     try: return _finish_fetch_child(p, 60)
@@ -1762,7 +1762,7 @@ def fetch_spec(t, req, resolve=False):
                 token, token_project = tok, resolved_proj
         try:
             kw = {"token": token} if token else {}
-            source, target = platform.mr_refs(link, run=_fetch_gh_run, cfg=tk.CFG, **kw)
+            source, target = platform.mr_refs(link, run=tk._fetch_gh_run, cfg=tk.CFG, **kw)
         except (ValueError, KeyError, SystemExit) as e:
             raise ValueError(tk._mr_lookup_failed(mr["url"], platform, e, token_project=token_project)) from e
         if not (_valid_fetch_branch(source) and _valid_fetch_branch(target)) or (source == target and not _mr_number_ref(spec)):

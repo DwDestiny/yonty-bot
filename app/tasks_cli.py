@@ -31,7 +31,7 @@ __all__ = ['SOCK', 'MEMBER_OPS', '_stat', 'ask_bridge', 'fallback_on', 'unit_sho
 # bridge 认：bridge 开 unix 套接字，用 SO_PEERCRED 拿来访进程号，沿父进程在它内存里的登记表里找（进程号加启动时间）
 SOCK = os.path.join(tk.ROOT, "state", "ident.sock")
 
-MEMBER_OPS = ("member", "line", "trigger", "project", "dispatch", "instruct", "plan", "board", "task", "skillhub", "need", "tree", "history", "grant", "fetch", "chatlog", "secret")
+MEMBER_OPS = ("member", "line", "trigger", "project", "dispatch", "instruct", "plan", "board", "task", "skillhub", "need", "tree", "history", "grant", "fetch", "chatlog", "secret", "merge")
 
 def _stat(pid):
     try:
@@ -226,6 +226,7 @@ def op_cli(name, argv):
         return {k: r[k] for k in (o.get("out") or {}) if isinstance(r, dict) and k in r}
     if name == "diag" and argv and not argv[0].startswith("-"): argv = ["--task"] + list(argv)   # 老写法 tasks.py diag 短名#N
     if name == "fetch" and argv and not argv[0].startswith("-"): argv = ["--repo", argv[0]] + list(argv[1:])   # tasks.py fetch <仓库地址|MR链接>
+    if name == "merge" and argv and not argv[0].startswith("-"): argv = ["--pr", argv[0]] + list(argv[1:])   # tasks.py merge <编号|链接>
     if name == "attach" and len(argv) == 1 and not argv[0].startswith("-"): argv = ["--task"] + list(argv)   # tasks.py attach 短名#N
     if name in ("tree", "need") and argv and not argv[0].startswith("-"): argv = ["--task", argv[0]] + list(argv[1:])   # tasks.py tree/need 短名#R
     if name == "need" and len(argv) >= 3 and argv[0] == "--task" and re.fullmatch(r"[oi]\d+", argv[2] or ""): argv = argv[:2] + ["--entry", argv[2]] + argv[3:]   # tasks.py need 短名#R oN / iN 单条打印
@@ -280,13 +281,13 @@ def op_cli(name, argv):
             return out(False, T('认不出调用方：tasks.py {0} 只在任务里用，环境变量不算数。', name))
         if r.get("wire") is not None: return tk.print_wire(r.get("wire") or "")
         return out(not r.get("err"), r.get("err") or r.get("ok", ""), **extra(r))
-    r = tk.ask_bridge(dict(req, op=name))
+    r = tk.ask_bridge(dict(req, op=name), timeout=float(tk.T.get("outbox_wait_s", 60)) if name in ("act", "merge") else 30)
     if r is not None:
         if r.get("wire") is not None: return tk.print_wire(r.get("wire") or "")
         return out(not r.get("err"), r.get("err") or r.get("ok", ""), **extra(r))
     if "task" not in o["who"]: return out(False, T('服务没在跑，没收下。'))
     t = tk.box_task()
-    if name == "reply" and not t: return out(False, T('服务没在跑，没收下。'))   # reply 只由在线 bridge 或沙箱发件箱办；离线落盘会写出 to="上级" 的死记录
+    if name in ("reply", "merge") and not t: return out(False, T('服务没在跑，没收下。'))   # reply/merge 只由在线 bridge 或沙箱发件箱办；离线落盘会写出 to="上级" 的死记录
     if t:   # 定时运行在沙箱里：写进发件箱，服务在箱外按任务记录办
         a2 = tk.outbox.request(tk.tdir(t["id"]), dict(req, op=name), float(tk.T.get("outbox_wait_s", 60)))
         if a2 is None: return out(False, tk.ops._otr("ops.outbox_wait"))

@@ -193,6 +193,7 @@ ops.translate = tr
 members = _mod("members")   # 成员、线、触发器、token 策略、产品说明（4.0）：函数第一个参数传 _me()
 
 psecrets = _mod("psecrets")   # 项目密钥的单文件存储（#313）：读写、指纹、并项目/撤项目时的迁移、体检；函数第一个参数传 _me()
+merge_pr = _mod("merge_pr") if os.path.isfile(os.path.join(ROOT, "merge_pr.py")) else None
 
 def agent_of(t): return agents.get(_me(), t)
 

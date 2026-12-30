@@ -1,7 +1,7 @@
 # 权限请求三选项
 
 > 1.5.0 · 2026-12-15 · 维护：Yonty Bot contributors
-<!-- covers: perms, permission-requests, perm-timeout-late-click, public-post-guard, mr-public-scan, push-scan, scrub, scrub-appid-email, credential-guard, claude-readable-notes, guard-replay, permission-denial-text, allow-extra, command-guard, rules-language, actor-visibility, act, reg, psecret -->
+<!-- covers: perms, permission-requests, perm-timeout-late-click, public-post-guard, mr-public-scan, push-scan, scrub, scrub-appid-email, credential-guard, claude-readable-notes, guard-replay, permission-denial-text, allow-extra, command-guard, rules-language, actor-visibility, act, reg, psecret, mergepr -->
 
 ## 子功能
 
@@ -10,6 +10,7 @@
 - `/allow`、`/always`、`/deny`：三个统一选项。`/allow pN` 允许一次；`/always pN` 总是允许并绑在主体上成规则；`/deny pN` 拒绝
 - `/approve`、`/reject`：兼容老编号的批准、拒绝入口；pN 统一走权限请求账本，gN、mN、动作编号能找到对应请求时进同一个决定入口
 - `/perms`：看等你定的请求、总是允许的规则、成员已批的项目外权限；收回用 `/perms revoke 成员 序号`。任务取项目外仓库的“总是允许”绑在项目上（主体写“项目 短名”），收回写 `/perms revoke 项目短名 序号`，和成员同名的项目写 `项目:短名`，见 [fetchrepo.md](fetchrepo.md)
+- `mergepr`（受控合并审批执行器）：`tasks.py merge` 的审批入口走 `app/merge_pr.py`；在岗项目负责人或开线成员在主人私聊发起的任务里申请，同成员同仓可 `/always` 成规则（以后同成员同仓主人私聊任务里的合并自动执行）；同一 PR 有新提交时顶替灰旧卡并广播已解决；批准可在任务结束后跨轮进行，合并结果进任务收件箱
 - 同事派的活、同事建的定时任务都是「同事请求」：主人批了才算数（不批的话活停在 pending、定时任务停在 proposed）。同事在自己私聊里叫名字直达负责人，负责人顺着这话派活也按同事发起先请主人批准。群友经主控转交给负责人后，负责人再 `[派活]`、`dispatch` 或拆出的后续任务继承同一个非主人发起人，也走这条批准
 - 同事/群友派活的权限请求正文只留批准要看的：谁、派给谁、做什么、仓库或范围、花费上限一行、怎么批怎么拒；预算依据和过长的任务书明细不进请求正文，在 `/task`、`/task info` 详情里看；危险提示和范围一项不丢
 - 英文实例的“已请主人批准”等等批回执句首大写、写成自然英文（“The owner has been asked for approval”）
