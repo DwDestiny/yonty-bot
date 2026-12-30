@@ -105,6 +105,7 @@ class MRInfo:
 
 MERGE_WHY = ("not_found", "not_open", "head_changed", "target_changed", "draft_locked", "conflict", "gate_blocked", "auth", "no_token", "no_tool",
              "timeout", "offline", "bad_reply", "proxy_invalid", "proxy_unreachable", "proxy_timeout", "proxy_auth", "unsupported", "unknown")   # 查不到、合不了合并请求的原因码（受控合并回执按它说）；proxy_* 是实例配置那一层出的错，不是平台原话
+LOOKUP_TO_MERGE = {"missing": "not_found", "no_access": "auth"}   # 查合并请求分支的原因码 → 合并这边同一件事的原因码；没列的（offline、timeout、proxy_* …）两边同名
 
 
 class MrMergeError(RuntimeError):

@@ -13,7 +13,7 @@ import json
 import re
 import urllib.parse
 
-from .base import Caps, DEFAULT_CI_CHECK, MRInfo, MRLink, MergeRequest, MrLookupError, MrMergeError, Platform, RepoRef, ReviewEvent, is_local, tr
+from .base import Caps, DEFAULT_CI_CHECK, LOOKUP_TO_MERGE, MRInfo, MRLink, MergeRequest, MrLookupError, MrMergeError, Platform, RepoRef, ReviewEvent, is_local, tr
 
 # GitHub 远端地址的三种写法：https（可带 user:token@ 和端口）、git@ 的 scp 写法、ssh://
 REMOTE = re.compile(r"^(?:https://(?:[^/@\s]+@)?github\.com(?::\d+)?/|git@github\.com:|ssh://git@github\.com/)(.+?)/?$", re.I)
@@ -35,8 +35,6 @@ _GH_MERGE_WHY = ((r"head branch was modified|does not match", "head_changed"),
                  (r"\breview\b|required status|branch protection|protected branch|\bchecks?\b|\bpolicy\b", "gate_blocked"),
                  (r"\bdraft\b", "draft_locked"),
                  (r"i/o timeout|timed? ?out", "timeout"))
-# 查合并请求的原因码（gh_why）→ 合并这边同一件事的原因码
-_LOOKUP_TO_MERGE = {"missing": "not_found", "no_access": "auth"}
 
 
 BODY_ARG_MAX = 100 * 1024   # 正文不超过这么多字节时还给 gh 的 --body 参数；过了改走 --body-file -
@@ -52,7 +50,7 @@ def gh_merge_why(text):
     """gh 合并失败的回话是哪一种原因；认不出是 unknown。没列入的按查合并请求的认法（gh_why）换算。"""
     text = str(text or "")
     hit = next((why for pattern, why in _GH_MERGE_WHY if re.search(pattern, text, re.I)), "")
-    return hit or _LOOKUP_TO_MERGE.get(gh_why(text), gh_why(text))
+    return hit or LOOKUP_TO_MERGE.get(gh_why(text), gh_why(text))
 
 
 class GitHubPlatform(Platform):
@@ -107,7 +105,7 @@ class GitHubPlatform(Platform):
         换成合并这边的原因码；等超时是 timeout。平台层照旧不按 PATH 找程序。"""
         if run is None: raise MrMergeError("no_tool")
         try: return run(cmd, capture_output=True, text=True)
-        except MrLookupError as e: raise MrMergeError(_LOOKUP_TO_MERGE.get(e.why, e.why), e.detail) from None
+        except MrLookupError as e: raise MrMergeError(LOOKUP_TO_MERGE.get(e.why, e.why), e.detail) from None
         except TimeoutError as e: raise MrMergeError("timeout") from None
         except OSError as e: raise MrMergeError("no_tool") from None
 
@@ -123,7 +121,7 @@ class GitHubPlatform(Platform):
         if not isinstance(link, MRLink) or link.repo.platform != self.name: raise ValueError("not a GitHub merge-request link")
         r = self._gh(run, ["gh", "pr", "view", str(link.number), "--repo", link.repo.slug, "--json", "number,title,state,isDraft,headRefName,headRefOid,baseRefName,url"])
         out = self._gh_out(r)
-        if getattr(r, "returncode", 1): raise MrMergeError(_LOOKUP_TO_MERGE.get(gh_why(out), gh_why(out)), out)
+        if getattr(r, "returncode", 1): raise MrMergeError(LOOKUP_TO_MERGE.get(gh_why(out), gh_why(out)), out)
         try: data = json.loads(getattr(r, "stdout", "") or "")
         except ValueError as e: raise MrMergeError("bad_reply", out) from e
         if not isinstance(data, dict): raise MrMergeError("bad_reply", out)
@@ -150,7 +148,7 @@ class GitHubPlatform(Platform):
         if cur.draft:
             r = self._gh(run, ["gh", "pr", "ready", cur.number, "--repo", cur.repo.slug])
             out = self._gh_out(r)
-            if getattr(r, "returncode", 1): raise MrMergeError("draft_locked" if re.search(r"\bdraft\b", out, re.I) else _LOOKUP_TO_MERGE.get(gh_why(out), gh_why(out)), out)
+            if getattr(r, "returncode", 1): raise MrMergeError("draft_locked" if re.search(r"\bdraft\b", out, re.I) else LOOKUP_TO_MERGE.get(gh_why(out), gh_why(out)), out)
         cmd = ["gh", "pr", "merge", cur.number, "--repo", cur.repo.slug, f"--{method}", "--match-head-commit", cur.head_sha]
         if delete_branch: cmd.append("--delete-branch")
         r = self._gh(run, cmd)
