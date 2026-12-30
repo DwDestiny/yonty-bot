@@ -86,7 +86,7 @@
 |`members_cli.py`|命令行|
 |`projects.py`|项目合并、挪仓库、撤销、原子写|
 |`ops.py`|智能体请服务办事的操作表|
-|`merge_pr.py`|受控箱外 PR 合并与审批判定|
+|`merge_pr.py`|受控箱外合并请求合并的核心：资格与任务链判定、纯只读规则判定、--pr/--repo 解析、成员申请/主控直办/批准后执行三个入口；平台只经 tk.platforms 多态接口，审批只经 perms.ask_mergepr|
 |`outbox.py`|沙箱发件箱|
 |`perms.py`|权限请求和超时拒绝|
 |`permcaps.py`|能力词表、工具映射、路径名单拆拼|
