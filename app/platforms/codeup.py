@@ -1,9 +1,10 @@
 """Codeup 适配器：远端地址、个人令牌文件和云效 OpenAPI 的 changeRequests 形状。
 
 Input:  Codeup 远端 URL、实例配置 platforms.codeup / 旧键 tasks.codeup_token、合并请求参数
-Output: RepoRef、MergeRequest、凭据路径声明、按编号取合并请求代码的引用（review_ref）、取仓库时带本机令牌的声明（#313：只给 https://codeup.aliyun.com 带，
-        用户名 platforms.codeup.git_user 缺省 oauth2，令牌读 token_path）；评审事件、CI、合并状态和云端克隆能力按现状为无
-Pos:    app/platforms/ 的平台适配器。建合并请求由 tasks_finish 走这里（MR-C2）：先 GET repository，再 POST changeRequests，只建草稿
+Output: RepoRef、MergeRequest、MRInfo（合并请求此刻的样子，含源分支的实时头提交）、凭据路径声明、按编号取合并请求代码的引用（review_ref）、
+        取仓库时带本机令牌的声明（#313：只给 https://codeup.aliyun.com 带，用户名 platforms.codeup.git_user 缺省 oauth2，令牌读 token_path）；评审事件、CI 和云端克隆能力按现状为无
+Pos:    app/platforms/ 的平台适配器。建合并请求、查合并请求分支由 tasks_finish / fetch 走这里（MR-C2）：先 GET repository，再 POST changeRequests，只建草稿
+        查合并请求此刻的样子（mr_info：GetChangeRequest + GetBranch）和合并（merge_mr：头提交、目标分支双重校验，草稿先转正）由受控合并通道走这里（6.14.0）
 """
 
 import http.client
@@ -18,7 +19,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
-from .base import Caps, MRLink, MergeRequest, MrLookupError, Platform, RepoRef, is_local, tr
+from .base import Caps, LOOKUP_TO_MERGE, MRInfo, MRLink, MergeRequest, MrLookupError, MrMergeError, Platform, RepoRef, is_local, tr
 
 DEFAULT_TOKEN = "~/.config/codeup/token"
 DEFAULT_API = "https://openapi-rdc.aliyuncs.com/oapi/v1/codeup/organizations"
@@ -70,12 +71,37 @@ def _http_why(status):
     return {"404": "missing", "401": "no_access", "403": "no_access"}.get(str(status or ""), "unknown")
 
 
+def _cr_branch(cr, key):
+    """合并请求回话里的源分支、目标分支：sourceBranch / targetBranch，旧写法 source.branch / target.branch。"""
+    value = cr.get(key + "Branch") or (cr.get(key).get("branch") if isinstance(cr.get(key), dict) else None)
+    return str(value or "")
+
+
+CR_STATE = {"UNDER_DEV": "open", "UNDER_REVIEW": "open", "TO_BE_MERGED": "open", "OPEN": "open", "OPENED": "open", "MERGED": "merged", "CLOSED": "closed"}   # 接口的 status → 规范小写；表里没有的不信
+MERGE_TYPES = {"merge": "no-fast-forward", "squash": "squash", "rebase": "rebase"}   # 受控合并的 method → 接口的 mergeType
+# 合并接口回 403 / 405 / 409 时正文里的字样 → 原因码（草稿另看合并请求原来的状态），先说中的先算
+# 中文词是云效回话里的说法，写成 re 的 \u 转义：它们是比对词不是文案，不进给人看的字面量
+_MERGE_TEXT_WHY = ((r"work ?in ?progress|\bwip\b|draft|\u8349\u7a3f", "draft_locked"),
+                   (r"conflict|\u51b2\u7a81", "conflict"),
+                   (r"\breview\b|\u5ba1\u6279|protected|\u4fdd\u62a4\u5206\u652f|\bgates?\b|\u95e8\u7981|\bchecks?\b|\u68c0\u67e5", "gate_blocked"))
+
+
+def _merge_why(e, status_u):
+    """合并接口报错的原因码。403 / 405 / 409 看正文：说草稿（或合并请求还是 UNDER_DEV、转正没办成）是 draft_locked，说冲突是 conflict，
+    说审查、保护分支、门禁、检查是 gate_blocked；401 是 auth；别的照接口调用认的原因码（404 是 not_found、5xx 是 unknown、代理、网络）。"""
+    if e.code in ("403", "405", "409"):
+        if status_u == "UNDER_DEV": return "draft_locked"
+        hit = next((why for pattern, why in _MERGE_TEXT_WHY if re.search(pattern, str(e.detail or ""), re.I)), "")
+        if hit: return hit
+    return "auth" if e.code == "401" else e.why
+
+
 class CodeupPlatform(Platform):
     name = "codeup"
     label = "Codeup"
     caps = Caps(merge_request_create=True, merge_request_status=False, review_events=False,
                 review_comment=False, ci_status=False, cloud_clone=False, draft_mr=True,
-                parse_mr_url=True, mr_refs=True)
+                parse_mr_url=True, mr_refs=True, merge_request_merge=True)
     git_origin = "https://codeup.aliyun.com"   # 只给这个来源带上令牌：https、默认端口、host 一字不差（别的写法、别的站点、带用户名密码的都不带）
     secret_name = "codeup_token"
 
@@ -179,49 +205,122 @@ class CodeupPlatform(Platform):
         查不到时抛 MrLookupError（是 ValueError）：接口的 HTTP 错误按状态码认原因，令牌文件没有或读不了、网络不通各认各的；
         代理这一层（配置不合法、连不上、超时、认证失败）各认 proxy_* 原因码，原话是按实例语言的诊断，不说成平台的话；
         平台原话只带接口回的正文，不带异常原文（令牌文件的路径在里头）。接口的 SystemExit 到这里为止，不往取仓库的路上漏。"""
+        link, base, request = self._mr_client(link, cfg, api, token)
+        org = link.repo.path.split("/", 1)[0]
+        data = request("GET", base + "/" + org + "/repositories/" + urllib.parse.quote(link.repo.path, safe=""))
+        rid = data.get("id") if isinstance(data, dict) else None
+        if not rid: raise MrLookupError("missing")
+        data = request("GET", base + "/" + org + "/repositories/" + str(rid) + "/changeRequests/" + str(link.number))
+        source, target = _cr_branch(data, "source"), _cr_branch(data, "target")
+        if not source or not target: raise MrLookupError("bad_reply")
+        return source, target
+
+    def _mr_client(self, link, cfg, api, token):
+        """查合并请求分支、查合并请求此刻的样子、合并共用的准备：link 认成 MRLink，项目令牌（token）优先、否则读 token_path，按域代理和
+        mr_refs 同一套解析。返回 (link, 接口前缀, request)；request(method, path, body=None) 出错抛 MrLookupError（原因码、平台原话，状态码在 code），
+        原话里不带令牌、令牌文件路径和代理地址。"""
         if isinstance(link, str): link = self.parse_mr_url(link)
         if not isinstance(link, MRLink) or link.repo.platform != self.name: raise ValueError("not a Codeup merge-request link")
-        call = api or self.api
-        base = self.api_base(cfg)
-        token_path = self.token_path(cfg)
-        org = link.repo.path.split("/", 1)[0]
-        lang = self._lang(cfg)
+        call, base = api or self.api, self.api_base(cfg)
+        token_path, lang = self.token_path(cfg), self._lang(cfg)
         try:
             proxy = self.proxy_url(cfg)
         except ValueError:
             raise MrLookupError("proxy_invalid", tr(lang, PROXY_KEYS["invalid"])) from None   # 明确说是 platforms.codeup.proxy 这个配置项，不是令牌
         kw = self._with_proxy(call, {"token": token} if token else {"token_path": token_path}, proxy)
+        return link, base, self._mr_request(call, kw, token, token_path, lang)
 
-        def get(path):
-            """一次接口调用。接口的 SystemExit（HTTP 错误）到这里为止：按状态码认原因、只带接口回的正文；不往取仓库的路上漏。
-            代理这一层的错（CodeupProxyError）各认各的原因码 proxy_*，原话是按实例语言的诊断、只有原因和配置项，没有代理地址和密码。
-            别的错不带异常原文（令牌文件的路径在里头）：网络不通、回的不是 JSON 各认各的，认不出的归 unknown。"""
-            try: return call("GET", path, **kw)
+    @staticmethod
+    def _mr_request(call, kw, token, token_path, lang):
+        """一次接口调用。接口的 SystemExit（HTTP 错误）到这里为止：按状态码认原因、只带接口回的正文（状态码放 code）；不往取仓库的路上漏。
+        代理这一层的错（CodeupProxyError）各认各的原因码 proxy_*，原话是按实例语言的诊断、只有原因和配置项，没有代理地址和密码。
+        别的错不带异常原文（令牌文件的路径在里头）：网络不通、回的不是 JSON 各认各的，认不出的归 unknown。"""
+        def request(method, path, body=None):
+            try:
+                return call(method, path, **kw) if body is None else call(method, path, body, **kw)
             except CodeupProxyError as e:
                 why = PROXY_WHY.get(e.kind, "proxy_unreachable")
                 key = e.key or PROXY_KEYS.get(e.kind, "")
                 detail = tr(lang, key) if key else str(e)
                 raise MrLookupError(why, detail) from None
             except SystemExit as e:
-                why, detail = _http_why(getattr(e, "status", "")), getattr(e, "detail", "")
+                why, detail, code = _http_why(getattr(e, "status", "")), getattr(e, "detail", ""), getattr(e, "status", "")
                 if token and (why == "no_access" or re.search(r"invalid[ _-]?token", str(detail), re.I)):
-                    raise MrLookupError("auth", detail) from None
-                raise MrLookupError(why, detail) from None
+                    raise MrLookupError("auth", detail, code) from None
+                raise MrLookupError(why, detail, code) from None
             except OSError as e:   # 令牌文件没有或读不了是 no_token；其余（URLError、超时、连接断开）是网络不通。都不带异常原文
                 if token: raise MrLookupError("offline") from e
                 tok_path = os.path.expanduser(token_path)
                 raise MrLookupError("offline" if os.path.isfile(tok_path) and os.access(tok_path, os.R_OK) else "no_token") from e
             except ValueError as e: raise MrLookupError("bad_reply") from e
             except Exception: raise MrLookupError("unknown") from None
+        return request
 
-        data = get(base + "/" + org + "/repositories/" + urllib.parse.quote(link.repo.path, safe=""))
+    def _merge_client(self, link, cfg, api, token):
+        """合并这条路的接口调用：_mr_client 那一套（令牌、代理、原因码），只是出错抛 MrMergeError——查不到的 missing / no_access 换成合并这边的 not_found / auth，
+        状态码照带。配置的代理不合法也是这里认：proxy_invalid，原话按实例语言、只说配置项。"""
+        try: link, base, request = self._mr_client(link, cfg, api, token)
+        except MrLookupError as e: raise MrMergeError(LOOKUP_TO_MERGE.get(e.why, e.why), e.detail, e.code) from None
+        def ask(method, path, body=None):
+            try: return request(method, path, body)
+            except MrLookupError as e: raise MrMergeError(LOOKUP_TO_MERGE.get(e.why, e.why), e.detail, e.code) from None
+        return link, base, ask
+
+    def _mr_lookup(self, link, base, ask):
+        """合并请求此刻的样子和仓库号：(仓库号, MRInfo)。接口回的状态（UNDER_DEV、UNDER_REVIEW、TO_BE_MERGED 是开着，MERGED、CLOSED 是合了、关了）
+        归成 open / merged / closed，别的一律不信：bad_reply。开着的再问一次源分支的实时头提交（GetBranch；分支名整个编码，bot/x 的斜杠也编），
+        问到空的是 bad_reply——查不实头提交就不合。"""
+        org = link.repo.path.split("/", 1)[0]
+        data = ask("GET", base + "/" + org + "/repositories/" + urllib.parse.quote(link.repo.path, safe=""))
         rid = data.get("id") if isinstance(data, dict) else None
-        if not rid: raise MrLookupError("missing")
-        data = get(base + "/" + org + "/repositories/" + str(rid) + "/changeRequests/" + str(link.number))
-        source = str(data.get("sourceBranch") or (data.get("source") or {}).get("branch") or "")
-        target = str(data.get("targetBranch") or (data.get("target") or {}).get("branch") or "")
-        if not source or not target: raise MrLookupError("bad_reply")
-        return source, target
+        if not rid: raise MrMergeError("not_found")
+        cr = ask("GET", base + "/" + org + "/repositories/" + str(rid) + "/changeRequests/" + str(link.number))
+        if not isinstance(cr, dict): raise MrMergeError("bad_reply")
+        status_u = str(cr.get("status") or "").strip().upper()
+        state = CR_STATE.get(status_u)
+        if not state: raise MrMergeError("bad_reply", f"change request status {status_u[:40]}")
+        source, target, head = _cr_branch(cr, "source"), _cr_branch(cr, "target"), ""
+        if state == "open":
+            if not source or not target: raise MrMergeError("bad_reply")
+            branch = ask("GET", base + "/" + org + "/repositories/" + str(rid) + "/branches/" + urllib.parse.quote(source, safe=""))
+            head = str(((branch.get("commit") or {}) if isinstance(branch, dict) else {}).get("id") or "")
+            if not head: raise MrMergeError("bad_reply")
+        return rid, MRInfo(platform=self.name, repo=link.repo, number=str(link.number), url=str(cr.get("detailUrl") or "") or link.url,
+                           title=str(cr.get("title") or ""), state=state, draft=bool(cr.get("workInProgress")) or status_u == "UNDER_DEV",
+                           source=source, target=target, head_sha=head, raw=cr)
+
+    def mr_info(self, link, run=None, cfg=None, api=None, token=None):
+        """经云效 OpenAPI 取合并请求此刻的样子（MRInfo）：先按路径查仓库号，再 GET changeRequests/<localId>；开着的再 GET branches/<源分支> 取实时头提交
+        （GetChangeRequest 自己回的头提交不实时）。token 非空时用它（项目令牌），否则读 token_path。查不到时抛 MrMergeError：404 是 not_found，
+        401、403 是 auth，主机令牌文件没有是 no_token，代理这一层各认 proxy_*（原话按实例语言、不含代理地址），网络不通是 offline；状态认不出是 bad_reply。"""
+        link, base, ask = self._merge_client(link, cfg, api, token)
+        return self._mr_lookup(link, base, ask)[1]
+
+    def merge_mr(self, link, head_sha="", target="", method="merge", delete_branch=False, run=None, cfg=None, api=None, token=None):
+        """合并没有变过的合并请求。调用方核对过的 head_sha（源提交）和 target（目标分支）必须给：少了、method 不是 merge / squash / rebase 都是 bad_reply。
+        合以前先 mr_info 那一套再查一遍：不是打开状态、头提交变了、目标分支变了各抛 not_open / head_changed / target_changed，一步都不合。
+        草稿先 PUT {"workInProgress": False} 转正（不改标题）：接口不支持转正（400 / 404 / 405）不拦，照往下合；没权限、服务端出错、代理和网络各认各的，直接抛。
+        然后 POST /merge：{"mergeType": no-fast-forward | squash | rebase, "removeSourceBranch": 删不删源分支}。接口报错按状态码和正文认原因
+        （draft_locked / conflict / gate_blocked / auth / not_found / proxy_* / offline），认不出是 unknown；原话里不带令牌、令牌文件路径和代理地址。"""
+        merge_type = MERGE_TYPES.get(method)
+        head_sha, target = str(head_sha or "").strip(), str(target or "").strip()
+        if not merge_type or not head_sha or not target:
+            raise MrMergeError("bad_reply", "merging needs a head commit, a target branch and a method of merge, squash or rebase")
+        link, base, ask = self._merge_client(link, cfg, api, token)
+        rid, cur = self._mr_lookup(link, base, ask)
+        if cur.state != "open": raise MrMergeError("not_open", state=cur.state)
+        if cur.head_sha.strip().lower() != head_sha.lower(): raise MrMergeError("head_changed", f"expected {head_sha[:12]}, platform has {cur.head_sha[:12]}")
+        if cur.target != target: raise MrMergeError("target_changed", f"expected {target}, platform has {cur.target}")
+        org = cur.repo.path.split("/", 1)[0]
+        cr_path = base + "/" + org + "/repositories/" + str(rid) + "/changeRequests/" + cur.number
+        still_draft = cur.draft   # 转正没办成时合并请求多半还是草稿：接口报 403/405/409 就按草稿说；办成了不拿旧状态猜
+        if cur.draft:
+            try: ask("PUT", cr_path, {"workInProgress": False}); still_draft = False
+            except MrMergeError as e:
+                if e.code not in ("400", "404", "405"): raise
+        try: ask("POST", cr_path + "/merge", {"mergeType": merge_type, "removeSourceBranch": bool(delete_branch)})
+        except MrMergeError as e: raise MrMergeError(_merge_why(e, str((cur.raw or {}).get("status") or "").strip().upper() if still_draft else ""), e.detail, e.code) from None
+        return {"ok": True, "url": cur.url, "number": cur.number, "head_sha": cur.head_sha, "target": target, "method": method, "delete_branch": bool(delete_branch)}
 
     def review_ref(self, number):
         """按编号取这个合并请求代码的远端引用：refs/changes/<编号>/head，编号就是链接里的编号。源分支删了它也在，内容是最后一版。"""

@@ -1,7 +1,8 @@
 """代码平台登记表的中立模型、能力表和 Platform 基类。
 
 Input:  平台适配器解析出来的远端地址、实例配置、合并请求和评审事件参数
-Output: RepoRef / MergeRequest / ReviewEvent / Caps 数据模型，Platform 的默认接口，判一个地址是不是本地路径的 is_local
+Output: RepoRef / MergeRequest / MRInfo / ReviewEvent / Caps 数据模型，Platform 的默认接口，判一个地址是不是本地路径的 is_local；
+        查不到、合不了合并请求的原因码（LOOKUP_WHY / MERGE_WHY）和 MrLookupError / MrMergeError
 Pos:    app/platforms/ 的地基。模型是数据，不带凭据；平台适配器各自实现真正的 API 或 CLI 细节
         取仓库带不带本机存的令牌由平台声明（git_origin、git_user、git_token、git_auth）：没声明的平台永远不带，判法只看整理过的地址
 """
@@ -35,6 +36,7 @@ class Caps:
     mr_refs: bool = False
     repo_visibility: bool = False   # 查得到仓库对不对外公开（gh repo view），发帖护栏用
     mr_body_max_chars: int = 0   # 合并请求正文的字符上限，有出处才写（GitHub 65536）；0 是没有依据，不拦
+    merge_request_merge: bool = False   # 查得到合并请求的实时状态并能合并（mr_info / merge_mr），受控合并通道用
 
 
 @dataclass(frozen=True)
@@ -81,6 +83,39 @@ class MrLookupError(ValueError):
         super().__init__(detail or why)
         self.why = why if why in LOOKUP_WHY else "unknown"
         self.detail, self.code = str(detail or "")[-300:], str(code or "")
+
+
+@dataclass(frozen=True)
+class MRInfo:
+    """合并请求此刻的样子（mr_info 查回来的）。state 是规范小写：open / merged / closed；head_sha 是源分支的实时提交，
+    target 是目标分支。受控合并靠它和调用方核对过的 head_sha、target 做双重校验：谁变了都不合。raw 是平台原始返回，不带凭据。"""
+
+    platform: str
+    repo: RepoRef
+    number: str
+    url: str
+    title: str
+    state: str
+    draft: bool
+    source: str
+    target: str
+    head_sha: str
+    raw: object = None
+
+
+MERGE_WHY = ("not_found", "not_open", "head_changed", "target_changed", "draft_locked", "conflict", "gate_blocked", "auth", "no_token", "no_tool",
+             "timeout", "offline", "bad_reply", "proxy_invalid", "proxy_unreachable", "proxy_timeout", "proxy_auth", "unsupported", "unknown")   # 查不到、合不了合并请求的原因码（受控合并回执按它说）；proxy_* 是实例配置那一层出的错，不是平台原话
+LOOKUP_TO_MERGE = {"missing": "not_found", "no_access": "auth"}   # 查合并请求分支的原因码 → 合并这边同一件事的原因码；没列的（offline、timeout、proxy_* …）两边同名
+
+
+class MrMergeError(RuntimeError):
+    """查不到合并请求的实时状态，或者合并没办成。why 是 MERGE_WHY 里的原因码（认不出归 unknown）；detail 是平台原话或服务的诊断，
+    调用方脱敏后放回执最后——令牌、令牌文件路径、代理地址和密码不许放进 detail；code 是平台回的 HTTP 状态码或退出码；
+    state 是平台报的合并请求状态（not_open 时带上）。它是 RuntimeError：没办成就是没办成，调用方不许当成功，也不许换个办法再试。"""
+    def __init__(self, why="unknown", detail="", code="", state=""):
+        super().__init__(detail or why)
+        self.why = why if why in MERGE_WHY else "unknown"
+        self.detail, self.code, self.state = str(detail or "")[-300:], str(code or ""), str(state or "")
 
 
 @dataclass(frozen=True)
@@ -227,6 +262,16 @@ class Platform:
     def mr_refs(self, link, run=None, cfg=None, api=None):
         """合并请求的源分支和目标分支：(source, target)。平台答不了时抛 MrLookupError（是 ValueError），带上原因码和平台原话，调用方不给任务继续猜。"""
         raise MrLookupError("unknown", "platform cannot resolve merge-request branches")
+
+    def mr_info(self, link, run=None, cfg=None, api=None, token=None):
+        """合并请求此刻的样子（MRInfo）。平台答不了时抛 MrMergeError；没实现的平台按不支持抛，调用方不许拿 mr_refs 的旧答案凑。"""
+        raise MrMergeError("unsupported", "platform does not support merge-request lookup")
+
+    def merge_mr(self, link, head_sha="", target="", method="merge", delete_branch=False, run=None, cfg=None, api=None, token=None):
+        """合并没有变过的合并请求：先查实时状态，和调用方核对过的 head_sha（源提交）、target（目标分支）一字不差才合，谁变了都抛
+        MrMergeError（head_changed / target_changed / not_open），草稿先转正再合。不带 --admin / --auto，不绕平台的审查和门禁。
+        成功返回 {"ok": True, url, number, head_sha, target, method, delete_branch}。"""
+        raise MrMergeError("unsupported", "platform does not support merge-request merge")
 
     def review_action(self, event):
         return {}
