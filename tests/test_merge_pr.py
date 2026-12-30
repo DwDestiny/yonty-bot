@@ -12,6 +12,7 @@ import re
 import subprocess
 import sys
 import threading
+import time
 import types
 import unittest
 import uuid
@@ -429,6 +430,53 @@ class ControllerAndRejectTest(MergeBase):
         self.assertFalse(any(os.path.realpath(c).startswith(os.path.realpath(wt)) for c in calls), calls)
         row = self._merge_calls()[-1]; i = row["argv"].index("--repo")
         self.assertEqual(row["argv"][i + 1], "acme/proj")
+
+
+class WiringTest(MergeBase):
+    """#445 审查点名的三处接线（outbox.claim 认领、迟到回执、perm_hold 的 told）和 failed 状态词。"""
+
+    def _post_merge_row(self, t, ts=None, wait=10):
+        rid = uuid.uuid4().hex
+        with open(os.path.join(self.t.tdir(t["id"]), "outbox.jsonl"), "a", encoding="utf-8") as f:
+            f.write("\n" + json.dumps({"rid": rid, "op": "merge", "pr": "7", "ts": ts or time.time(), "wait": wait}) + "\n")
+        return rid
+
+    def test_outbox_claim_replay_same_rid_does_not_run_twice(self):
+        t = self.taskm(); rid = self._post_merge_row(t)
+        self.assertEqual(self.t.outbox_drain(t["id"]), 1)
+        d = Path(self.t.tdir(t["id"]))
+        self.assertIn(rid, (d / "outbox.claim").read_text(encoding="utf-8").split(), "认领了 merge 才开跑")
+        self.assertIsNotNone(self.card_ask())
+        (d / "outbox.off").write_text("0", encoding="utf-8")   # 服务重启后从头发：同一 rid 重放
+        self.t.outbox_drain(t["id"])
+        self.assertEqual(len([r for r in self.fake.outbox() if r.get("op") == "ask" and (r.get("question") or {}).get("kind") == "perm"]), 1, "重放不该再发一张卡")
+        self.assertEqual(len([r for r in (d / "outbox.ack.jsonl").read_text(encoding="utf-8").splitlines() if json.loads(r)["rid"] == rid]), 1)
+
+    def test_outbox_ack_merge_late_receipt_lands_in_inbox(self):
+        t = self.taskm(); msg = self.t.tr("merge.ok.merged", method="merge", url="https://github.com/acme/proj/pull/7")
+        self.t._outbox_ack(t["id"], {"rid": uuid.uuid4().hex, "op": "merge", "ts": time.time() - 100, "wait": 10}, True, msg)
+        self.assertIn(self.t.tr("merge.outbox_late", state="merged", msg=msg), self.inbox_text(t))
+        self.t._outbox_ack(t["id"], {"rid": uuid.uuid4().hex, "op": "merge", "ts": time.time(), "wait": 10}, True, "及时回了")
+        self.assertNotIn("及时回了", self.inbox_text(t))   # 没超过 wait：只写回执，不另进收件箱
+
+    def test_perm_hold_skips_inbox_note_when_mergepr_executor_told_member(self):
+        t = self.taskm()
+        x = {"id": "p1", "kind": self.t.merge_pr.KIND, "title": "合并", "exec": {"type": self.t.merge_pr.TYPE}, "to": {"task": t["id"]}}
+        self.b.perm_hold(x)
+        self.assertNotIn("超时已自动拒绝", self.inbox_text(t))   # mergepr 执行器自己已经告诉申请方了
+        x["exec"] = {"type": "unknown_exec"}   # 不在 told 名单里的执行器
+        self.b.perm_hold(x)
+        self.assertIn("超时已自动拒绝", self.inbox_text(t))   # 对照：别的执行器照旧留话
+
+    def test_failed_status_word_and_card_line(self):
+        self.assertEqual((self.t.present.status_word("perm", "failed", "zh"), self.t.present.status_word("perm", "failed", "en")), ("失败", "failed"))
+        t = self.taskm(); pid = self.merge(t, pr="7")["pid"]
+        edit_member(self.t, "负责人", status="retired")
+        self._owner_says("/allow " + pid)
+        self.assertEqual(self.req_of(pid)["status"], "failed")
+        line = self.resolve_lines()[-1]
+        self.assertTrue(line.startswith("失败（"), line)
+        self.assertNotIn("状态未知", line)
 
 
 if __name__ == "__main__":

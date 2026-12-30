@@ -130,7 +130,7 @@
 |目录|放什么|
 |---|---|
 |`channels/`|渠道表、中立模型、能力表、渠道对象、假 IM、传输；`feishu_gateway/` 网关；`proto_app.py` 原生 app 渠道|
-|`platforms/`|平台表、中立模型、能力表、GitHub/Codeup 适配器、webhook 验签、云端克隆|
+|`platforms/`|平台表、中立模型、能力表、GitHub/Codeup 适配器（`mr_info`/`merge_mr`）、webhook 验签、云端克隆|
 |`docs-agent/`|给智能体读的说明和主题；`en/` 英文版；`recipes/` 菜谱|
 |`texts/`|拆分的中英词表 JSON（`core_*.json` 等），`i18n` 合并进 `TEXT`，键重报错；`voice_styles.json` 风格模板池|
 |`hooks/`|护栏钩子，见下表|

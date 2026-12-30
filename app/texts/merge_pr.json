@@ -12,8 +12,8 @@
     "en": "Repository path (required when the project has more than one repository)"
   },
   "ops.merge.arg.method": {
-    "zh": "合并方式：merge、squash 或 rebase，不写按平台默认",
-    "en": "Merge method: merge, squash, or rebase; the platform default is used when omitted"
+    "zh": "合并方式：merge、squash、rebase；不写默认 merge",
+    "en": "Merge method: merge, squash, or rebase; defaults to merge."
   },
   "ops.merge.arg.delete_branch": {
     "zh": "合并后删掉源分支",
@@ -152,8 +152,12 @@
     "en": "Warning: choosing “Always allow” authorizes {who} to automatically merge any merge request in repository {repo} in later tasks started by the owner in direct messages (regardless of source or target branch); revoke it at any time with /perms revoke."
   },
   "merge.ok.merged": {
-    "zh": "已按 {method} 合并：{url}",
-    "en": "Merged with {method}: {url}"
+    "zh": "已按 {method} 合并：{url}。",
+    "en": "Merged with {method}: {url}."
+  },
+  "merge.err.timeout_detail": {
+    "zh": "平台没及时回话",
+    "en": "the platform did not reply in time"
   },
   "merge.ok.auto_merged": {
     "zh": "已按 {method} 自动合并：{url}（请求 {pid}）",

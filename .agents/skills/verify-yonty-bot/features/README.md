@@ -7,7 +7,7 @@
 1. [斜杠命令](slash-commands.md)：/help、任务和需求树、停工复工、权限入口、升级回执、/status 的 `project-secrets` 健康告警、/tasks 与菜单共用发起人可见性
 2. [私聊派活到任务回报](dispatch-report.md)：主线，主人私聊派活 → 主负责人拆活 → 任务后台跑 → 回报往上交
 3. [成员直达 /talk](talk.md)：主人直接跟成员说话，/back 回主控
-4. [权限请求三选项](perms.md)：允许一次、总是允许、拒绝；发起人与可见性唯一入口 `app/actor.py`（次要飞书应用认主人、`always_key` 按用户 ID）
+4. [权限请求三选项](perms.md)：允许一次、总是允许、拒绝；发起人与可见性唯一入口 `app/actor.py`（次要飞书应用认主人、`always_key` 按用户 ID）；6.14.0 `mergepr` 审批执行器与 `/always` 单成员单仓自动合并
 5. [定时任务](schedules.md)：[定时] 块建任务、/schedules、开关、独立定时任务 `schedread` 读权限申请与等批
 6. [主控私聊的常驻进程](keepalive.md)：同一个会话接着用同一个模型进程，turn-ms 日志的 reuse=1；不认流式输入退回一轮一个；6.5.0 主人私聊 agy ACP 常驻复用（reuse=1）、跨会话粘性保护与 CHAT_KEEPALIVE_MIN=0 冷起回退
 7. [任务来源缺字段时的回报去处](origin.md)：origin 漏斗补齐、认不出按群补、渠道没登记按主人私聊并记决策
@@ -18,7 +18,7 @@
 12. [成员和线](members.md)：建改退成员、开收改线、改名后的归属、单文件项目密钥存储与 `/status` 体检、`secret` 命令权限边界
 13. [外部事件和盯着的工作](webhook.md)：hook 来源、watch 登记、验签和权限边界；6.4.0 总截止时间、边界分隔符中和、无 `webhook_verify` 平台一律 401 不 fallthrough、外部事件唤醒仅压当轮主人身份
 14. [渠道事件形状录制和回放](event-recording.md)：脱敏录制、大小上限和轮转、/status 提示、去重导出和离线回放
-15. [智能体办事命令](agent-ops.md)：tasks.py 无 --do 子命令的命令面、防代码和地图漂移；6.4.0 任务内 need/tree/cleanup 可见性收口、五家适配层护栏与严格白名单 env 清洗、全护栏失败关闭与主控角色提示词/voice.py；6.5.0 内置护栏进程内缓存执行（YB_HOOK_INPROC=0 回退）、飞书并发推流/恢复通知与企微真流式分片回复摘要
+15. [智能体办事命令](agent-ops.md)：tasks.py 无 --do 子命令的命令面、防代码和地图漂移；6.4.0 任务内 need/tree/cleanup 可见性收口、五家适配层护栏与严格白名单 env 清洗、全护栏失败关闭与主控角色提示词/voice.py；6.5.0 内置护栏进程内缓存执行（YB_HOOK_INPROC=0 回退）、飞书并发推流/恢复通知与企微真流式分片回复摘要；6.14.0 受控箱外 PR 合并 `tasks.py merge`（成员任务里申请、主控私聊直办，发件箱 `outbox.claim` 认领、迟到回执进收件箱）
 16. [主控私聊改写、纯文字投递和聊天轮限时](ctrl-chat.md)：markdown 转纯文字、看板更正、chat_command_timeout_min
 17. [ctl 验证工具](ctl-tooling.md)：子命令一览，每个一行（干什么、什么时候用、回执看哪个字段）——start、doctor、say、event、script、lead、member、fire、run-task、tick、wait、ambient、out、state、tasks、restart、stop、hook-add、hook-send、task-cmd
 18. [上手向导](setup-wizard.md)：`scripts/setup.py` 交互或 `--answers` 生成实例；飞书应用配置进实例自己的 lark-cli 目录、服务起 lark-cli 带上它；登录判定、换入和回滚
