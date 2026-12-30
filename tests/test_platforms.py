@@ -243,6 +243,42 @@ class RegistryTest(unittest.TestCase):
         self.assertEqual(got['state'], 'unknown')
         self.assertIn('check-runs incomplete', got['detail'])
 
+    def test_github_commit_ci_skipped_non_required_jobs_count_as_passed(self):
+        """Actions 条件跳过的作业（completed/skipped）不算失败：ci-ok success 加若干 skipped（含翻页后第 2 页上的）算 green；
+        必选汇总 ci-ok 自己 skipped 绝不判绿（unknown）；skipped 旁边的失败结论照旧红，neutral 和没跑完的照旧 unknown。"""
+        p = platforms.get('github'); ref = p.parse_remote('https://github.com/a/b.git'); sha = 'f' * 40
+        def job(name, conclusion='skipped', status='completed'):
+            return {'name': name, 'status': status, 'conclusion': conclusion}
+        def fetcher(pages, urls=None):
+            def fetch(url):
+                if urls is not None: urls.append(url)
+                if url.endswith('/status'): return {'state': 'success'}
+                if '/check-runs' in url: return pages[int(url.split('&page=')[1]) if '&page=' in url else 1]
+                raise AssertionError(url)
+            return fetch
+        ci_ok = job('ci-ok', 'success')
+        skipped = [job(n) for n in ('lint-windows', 'e2e-optional', 'docs-preview')]
+        got = p.commit_ci(ref, sha, '', fetcher({1: {'total_count': 4, 'check_runs': [ci_ok] + skipped}}))
+        self.assertEqual((got['state'], got['detail'], got['source']), ('green', 'ci-ok success', 'ci'), '非必选的 skipped 不该把绿的提交判成 unknown')
+        page1 = [ci_ok] + [job(f'job-{i}', 'success') for i in range(1, 100)]
+        urls = []
+        pages = {1: {'total_count': 106, 'check_runs': page1}, 2: {'total_count': 106, 'check_runs': skipped + [job(f'job-{i}', 'success') for i in range(100, 103)]}}
+        got = p.commit_ci(ref, sha, '', fetcher(pages, urls))
+        self.assertEqual(got['state'], 'green', '第 2 页上的 skipped 也一样放行')
+        self.assertEqual(len([u for u in urls if '/check-runs' in u]), 2)
+        for others in ([], skipped, [job('lint', 'success')]):
+            with self.subTest(others=[x['name'] for x in others]):
+                got = p.commit_ci(ref, sha, '', fetcher({1: {'total_count': 1 + len(others), 'check_runs': [job('ci-ok')] + others}}))
+                self.assertEqual(got['state'], 'unknown', '必选 ci-ok 自己 skipped 绝不判绿')
+        for conclusion in ('failure', 'cancelled', 'timed_out', 'action_required', 'stale'):
+            with self.subTest(conclusion=conclusion):
+                got = p.commit_ci(ref, sha, '', fetcher({1: {'total_count': 3, 'check_runs': [ci_ok, job('broken', conclusion)] + skipped[:1]}}))
+                self.assertEqual((got['state'], got['source'], got['detail']), ('red', 'ci', 'check-run broken ' + conclusion), 'skipped 不能盖住失败结论')
+        for other in (job('lint', 'neutral'), job('lint', status='in_progress'), job('lint', status='queued', conclusion=None)):
+            with self.subTest(other=(other['status'], other['conclusion'])):
+                got = p.commit_ci(ref, sha, '', fetcher({1: {'total_count': 3, 'check_runs': [ci_ok, other] + skipped[:1]}}))
+                self.assertEqual(got['state'], 'unknown', 'neutral、没跑完的照旧不放行')
+
     def test_https_remote_with_username_is_github(self):
         """https://user:token@github.com/<o>/<r>：带用户名、令牌的也是 GitHub，归一后的地址里不带它们。"""
         r = self.assert_network_github('https://u:tok@github.com/a/b.git')

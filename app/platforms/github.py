@@ -326,7 +326,8 @@ class GitHubPlatform(Platform):
         legacy_done = not statuses or state == "success"
         required = str(required_check or DEFAULT_CI_CHECK)
         required_ok = any(x.get("name") == required and x.get("status") == "completed" and x.get("conclusion") == "success" for x in runs)
-        all_success = bool(runs) and all(x.get("status") == "completed" and x.get("conclusion") == "success" for x in runs)
+        # 非必选检查项的条件跳过（Actions 的 skipped）不算失败；必选汇总 ci-ok 只认 success，由 required_ok 单独把关
+        all_success = bool(runs) and all(x.get("status") == "completed" and x.get("conclusion") in ("success", "skipped") for x in runs)
         if complete and total > 0 and runs and len(runs) >= total and legacy_done and all_success and required_ok:
             return {"state": "green", "detail": required + " success", "source": "ci"}
         why = "; ".join(errors) or (required + " not successful" if runs else required + " check run missing")
