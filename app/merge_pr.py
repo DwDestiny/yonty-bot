@@ -316,8 +316,7 @@ def _perform_merge(tk, platform, link, spec, run, token, prefetched=None):
     except MrFailed as e:
         if e.why != "timeout": return {"status": e.why, "msg": e.msg, "url": url, "method": method}
         try: st = _call(tk, url, platform.mr_info, link, run=_runner(tk, run), cfg=tk.CFG, token=token); after = str(getattr(st, "state", "")) if getattr(st, "state", "") else ""   # 只读自查
-        except MrFailed as e: _warn("merge_selfcheck", e); after = None
-        if after is None: return {"status": "uncertain", "msg": tk.tr("merge.err.uncertain", url=url), "url": url, "method": method}
+        except MrFailed as e: _warn("merge_selfcheck", e); return {"status": "uncertain", "msg": tk.tr("merge.err.uncertain", url=url), "url": url, "method": method}
         if after == "open": return {"status": "timeout", "msg": e.msg, "url": url, "method": method}
         if after != "merged": return {"status": "not_open", "msg": tk.tr("merge.err.not_open", url=url, state=after), "url": url, "method": method}
     return {"status": "merged", "msg": tk.tr("merge.ok.merged", method=method, url=url), "url": url, "method": method}
