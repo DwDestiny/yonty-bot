@@ -1,6 +1,6 @@
 # 更新日志
 
-> 6.13.0 · 2026-12-28 · 维护：Yonty Bot contributors
+> 6.14.0 · 2026-12-31 · 维护：Yonty Bot contributors
 
 本页按 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/) 的分组写，新版在上。每条面向装了 Yonty Bot 的人：这版多了什么、行为变了什么、修了什么。
 
@@ -11,6 +11,25 @@
 - 更细的实现说明和旧版（skill 时期）记录在 [docs/guide.md](docs/guide.md) 的“变更记录”。
 
 ## [未发布]
+
+## [6.14.0] - 2026-12-31
+
+这一版新增受控的沙箱外 PR 合并通道：在岗项目主负责人与开线成员在自己的任务里就能对本项目主仓的 GitHub/Codeup 合并请求发起合并，由服务在宿主机执行、主人用标“不可逆”的 `pN` 审批卡把关，代码平台凭据始终不进沙箱；同时收紧未读收件箱下的合并类命令，并修复升级 CI 判定把“已跳过”的非必需检查误判为未知。升级不用等任务跑完，没有人工步骤。
+
+### 新增
+- 受控沙箱外 PR 合并通道 `tasks.py merge`（PR `#440`、`#441`、`#444`、`#445`，`app/merge_pr.py`、`app/texts/merge_pr.json`、`app/platforms/{base,github,codeup}.py`、`app/ops.py`、`app/tasks_cli.py`、`app/tasks_box.py`、`app/bridge_marks.py`）：在岗项目主负责人与有效开线成员在纯主人人类链任务（含对话轮与交付轮）内可对本项目已登记主仓的 PR 发起合并，支持 GitHub 与云效（Codeup），可选合并方式与合并后删源分支；主人私聊收到标“不可逆”的 `pN` 审批卡（仓库、PR 编号、标题、分支、commit 短 SHA、合并方式），`/allow pN` 单次批准（对话轮结束后仍在宿主机执行），`/always pN` 按单成员×单仓库授权、覆盖该仓任意 PR；主人私聊人类轮里主控也可直接调用合并（同轮同一 PR 只合一次）；
+- `mergepr` 审批账本与合并命令护栏（PR `#442`，`app/perms.py`、`app/hooks/irreversible_gate.py`、`app/bridge_perms.py`）：`/always` 自动合并纯只读判定，`executing` 崩溃恢复为 `uncertain` 不自动重放，提交变化自动作废旧卡并改灰；任务有未读收件箱指令时，拉取前先拦 `gh pr merge`、`gh api` 合并端点（REST `pulls/<N>/merge` 与 GraphQL `mergePullRequest`）和本实例 `tasks.py merge`，`tasks.py reply/send/ask/handback/progress/instruct` 的发言正文不误拦；
+
+### 变更
+- 合并前复核与超时保护（PR `#441`、`#444`，`app/platforms/{github,codeup}.py`、`app/merge_pr.py`）：合并前复核成员在岗、线未关与远端 head SHA（防合并期漂移，head 变化退回重新审批）；写阶段超时跑只读自检；群聊、同事私聊、`[任务回报]`/`[投递]`、定时、webhook、跨仓与未登记主仓调用一律硬拒，代码平台凭据永不进 `bwrap` 沙箱；
+- 双语规则、智能体文档与边界/成员文档同步 `tasks.py merge` 口径（PR `#446`）。
+
+### 修复
+- GitHub `commit_ci` 把非必需 check-run 的 `completed/skipped` 按通过计算，不再误判为 `unknown`；必需汇总项 `ci-ok` 仍严格要求 `success`（PR `#443`，`app/platforms/github.py`）；
+- `scripts/proto_client_example.py` 连不上或缺失 socket 时以简洁错误与退出码 1 退出，不再打印 Traceback（PR `#446`）。
+
+### 升级说明
+升级不用等任务跑完，没有人工步骤（`UPGRADE.json` 的 `wait_below` 保持 `5.4.0` 不变）。回滚：没有状态格式破坏性变更，想撤回已批准的合并授权先用 `/perms revoke` 撤掉 `merge:*` 规则，再直接回退 `6.13.0`。
 
 ## [6.13.0] - 2026-12-28
 

@@ -2,7 +2,7 @@
 
 [中文](../tasks.md) | [English](tasks.md)
 
-> 6.13.0 · 2026-12-28 · Maintained by: Yonty Bot contributors
+> 6.14.0 · 2026-12-31 · Maintained by: Yonty Bot contributors
 
 When work is big (more than ten minutes, many files), the coordinator does not do it in the chat session. The coordinator talks with the user and hands work off to the project lead via `tasks.py handoff`; it does not dispatch worker tasks itself. The project lead breaks down the work and dispatches background tasks: the task runs in its own worktree and branch, and start, progress, questions and results go back to the owning chat. This English version summarizes the [Chinese reference](../tasks.md); commands, flags and config keys are unchanged.
 
@@ -46,7 +46,7 @@ User-facing chat commands (details and permission column in the [Chinese referen
 | `/status [short#N]` | owner (DM) | Quota snapshot, running tasks or why one task is stopped, recent errors |
 | `short#N <text>` | owner, dispatcher | Send an instruction; non-owner messages go through the coordinator first |
 
-Inside a task, use `python3 <instance>/tasks.py ...`: `progress`, `ask`, `handback`, `mr`, `instruct`, `send`, `plan`, `dispatch`, `schedule`, `board`, `handover`, `stop`, `resume`, `diag`, `cleanup`, `need`, `tree`, `act`, `member`, `grant`, `docs`.
+Inside a task, use `python3 <instance>/tasks.py ...`: `progress`, `ask`, `handback`, `mr`, `merge`, `instruct`, `send`, `plan`, `dispatch`, `schedule`, `board`, `handover`, `stop`, `resume`, `diag`, `cleanup`, `need`, `tree`, `act`, `member`, `grant`, `docs`.
 
 ### 2.1 Task IDs
 
@@ -61,6 +61,8 @@ IDs are per project: `short#N`, with the branch `bot/<short>-<N>-<date>`. The sh
 On first start after upgrade, old global task numbers are migrated automatically; old branches and worktrees are not renamed.
 
 Since 6.13.0, the GitHub CI check for the upgrade target commit supports on-demand `check-runs` paging (`page=2..10`) with merged and deduplicated results; with more than 100 shards it still identifies `ci-ok` on page 2. Any paging error, partial results or an incomplete fetch fails closed as `unknown` and never guesses green.
+
+Since 6.14.0, a non-required check-run that ends as `completed/skipped` counts as passed in `commit_ci`, so conditionally skipped jobs no longer turn the verdict into `unknown`; the required summary check `ci-ok` still strictly requires `conclusion == "success"`.
 
 ### 2.4 Operations commands (3.25)
 
@@ -86,6 +88,7 @@ Since 6.13.0, a coordinator `tasks.py handoff --need <existing-root>` reuses the
 - A task's effective permission scope follows its member; triggers and schedules use the intersection of the task's own scope and the member's current approved scope. See [boundary.md](boundary.md) section 4.1 and [members.md](members.md) section 4.
 - Commands that read outside the project for a scoped member are blocked in the sandbox or by the read-boundary guard, with a copyable `tasks.py member --do set` application in the receipt.
 - The verify command is checked by the service; it must not point at the main repository (`tasks.py` `verify_outside`).
+- Since 6.14.0, `tasks.py merge` is the controlled out-of-sandbox merge channel: an active project lead or a member with an open line may request a merge for a pull request in a main repository registered to their project, only inside a task on the pure owner-human chain (chat or delivery turns) started from the owner's direct messages. The owner approves through an “irreversible” `pN` card (or a per-member, per-repository `/always` rule); groups, colleagues' direct messages, scheduled runs and system turns are always refused, and platform credentials never enter the sandbox. See [boundary.md](boundary.md) section 4.1 and [members.md](members.md).
 
 ### 3.1 Ending and queueing
 

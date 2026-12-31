@@ -1,6 +1,6 @@
 # Yonty Bot
 
-> 6.13.0 · 2026-12-28 · MIT · English is now the default in [README.md](README.md) · [简体中文](README.zh-CN.md)
+> 6.14.0 · 2026-12-31 · MIT · English is now the default in [README.md](README.md) · [简体中文](README.zh-CN.md)
 
 **This file is kept for compatibility with old links.** The full English-first homepage, screenshots, comparison table and installation paths moved to [README.md](README.md). The Chinese homepage is [README.zh-CN.md](README.zh-CN.md).
 
